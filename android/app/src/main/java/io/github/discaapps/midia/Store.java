@@ -41,6 +41,9 @@ final class Store {
     }
 
     static float rate(Context c) { return prefs(c).getFloat("rate", 1f); }
+    /** Si no tocan 👍: cada cuántos minutos se repite el aviso, y cuántas veces como máximo. */
+    static int every(Context c) { return Math.max(1, Math.min(60, prefs(c).getInt("every", 5))); }
+    static int times(Context c) { return Math.max(0, Math.min(20, prefs(c).getInt("times", 6))); }
 
     /** Reemplaza la lista completa por la que manda la web. */
     static synchronized void schedule(Context c, String json) {
@@ -70,6 +73,8 @@ final class Store {
                 .putString("alerts", next.toString())
                 .putString("fired", fired.toString())
                 .putFloat("rate", (float) in.optDouble("rate", 1))
+                .putInt("every", in.optInt("every", 5))
+                .putInt("times", in.optInt("times", 6))
                 .apply();
             Log.i(App.TAG, "agenda: " + next.length() + " avisos");
         } catch (JSONException e) {

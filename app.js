@@ -26,7 +26,7 @@ const MODES = {
 // Tipos de actividad: las rutinas (lavarse los dientes, bañarse) tienen kind 'rutina' y una
 // lista de horarios en "times". El resto son actividades, que pueden ser salidas o en casa.
 const isRutina = a => a.kind === 'rutina';
-const isOuting = a => !isRutina(a) && a.mode !== 'casa';
+const isOuting = a => !a.kind && a.mode !== 'casa';
 
 const dateKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const startOfDay = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
@@ -53,6 +53,8 @@ function defaultState() {
       voiceURI: '',
       wake: true,
       alerts: true, // este dispositivo muestra los avisos de alistarse/salir
+      resumen: '11:00', // a esta hora le cuenta lo que le queda del día ('' = no)
+      every: 5, veces: 6, // si no toca 👍, repetir cada "every" minutos hasta "veces" veces
       defaults: { pie: { travel: 10, prep: 20 }, auto: { travel: 20, prep: 15 }, casa: { travel: 0, prep: 10 } },
     },
     items: [
@@ -367,9 +369,22 @@ function dayList(day) {
     .sort((x, y) => x.start - y.start);
 }
 
+// El resumen del día se avisa como una ocurrencia más, que no aparece en la agenda.
+const RESUMEN = { id: 'resumen', kind: 'resumen', name: 'Tu día', aliases: '', pic: emo('📋'), items: [] };
+function resumenOf(day) {
+  const t = state.settings.resumen;
+  if (!/^\d\d:\d\d$/.test(t || '')) return null;
+  const [h, m] = t.split(':').map(Number);
+  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+  if (!dayList(day).some(o => o.start > start)) return null; // no queda nada para contarle
+  return { a: RESUMEN, key: `resumen|${dateKey(day)}`, start, prep: start, leave: start };
+}
+const alertList = day => [...dayList(day), resumenOf(day)].filter(Boolean);
+
 // Avisos de cada ocurrencia, en orden, y hasta cuándo tiene sentido mostrarlos.
 function stagesOf(o) {
   const after = n => new Date(+o.start + n * MIN);
+  if (o.a.kind === 'resumen') return [{ stage: 'resumen', from: o.start, to: after(60) }];
   if (isRutina(o.a)) return [{ stage: 'rutina', from: o.start, to: after(30) }];
   if (!isOuting(o.a)) return [{ stage: 'prep', from: o.prep, to: o.start }, { stage: 'start', from: o.start, to: after(15) }];
   return [{ stage: 'prep', from: o.prep, to: o.leave }, { stage: 'leave', from: o.leave, to: o.start }];
@@ -752,6 +767,7 @@ const STAGES = {
   leave: { emoji: '🚪', title: '¡Hora de salir!', ok: 'Listo', bye: '¡Que te vaya muy bien!', test: 'salir' },
   start: { emoji: '🏠', title: '¡A empezar!', ok: 'Listo', bye: '¡Que lo disfrutes!', test: 'empezar' },
   rutina: { emoji: '⏰', title: '¡Es la hora!', ok: 'Listo', bye: '¡Muy bien!', test: 'la rutina' },
+  resumen: { emoji: '📋', title: 'Tu día', ok: 'Listo', bye: '¡Que tengas un lindo día!', test: 'el resumen' },
 };
 let currentAlert = null;     // { occ, stage, test }
 let alertRepeat = null;
@@ -771,6 +787,7 @@ function alertSpeech(occ, stage, now = new Date()) {
   const its = itemsFor(a);
   const fijate = arr => arr.length ? ` Fijate si tenés: ${listJoin(arr.map(i => i.name.toLowerCase()))}.` : '';
   const mode = MODES[a.mode]?.phrase || '';
+  if (stage === 'resumen') return conNombre(`te cuento lo que tenés hoy. ${answerDay(now, now).say}`);
   if (stage === 'rutina') return conNombre(`es hora de ${accion(a)}.${fijate(its)}`);
   if (stage === 'start') return conNombre(`¡es hora de empezar! Ahora toca ${a.name}, en casa.${fijate(its)}`);
   if (stage === 'prep') {
@@ -786,6 +803,9 @@ function alertSpeech(occ, stage, now = new Date()) {
   return conNombre(`¡es hora de salir para ${a.name}! ${mode}.${fijate(its)}`);
 }
 
+const repeatEvery = () => Math.min(60, Math.max(1, Number(state.settings.every) || 5));
+const repeatTimes = () => Math.min(20, Math.max(0, Number.isFinite(Number(state.settings.veces)) ? Number(state.settings.veces) : 6));
+
 function openAlert(occ, stage, test = false) {
   if (currentAlert && !test) { alertQueue.push({ occ, stage }); return; }
   currentAlert = { occ, stage, test };
@@ -795,10 +815,10 @@ function openAlert(occ, stage, test = false) {
   clearInterval(alertRepeat);
   let times = 0;
   alertRepeat = setInterval(() => {
-    if (++times > 4) return clearInterval(alertRepeat);
+    if (++times > repeatTimes()) return clearInterval(alertRepeat);
     chime('alert');
     setTimeout(() => speak(alertSpeech(occ, stage)), 1200);
-  }, 90000);
+  }, repeatEvery() * MIN);
   notifyIfHidden(occ, stage);
 }
 
@@ -816,6 +836,7 @@ function renderAlert() {
       <span class="stage-emoji" aria-hidden="true">${STAGES[stage].emoji}</span>
       <span>${STAGES[stage].title}</span>
     </div>
+    ${stage === 'resumen' ? `<div class="answer-pics day-pics">${answerDay(new Date()).pics.map(p => `<div class="chip ${p.off ? 'off' : ''}">${picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>` : `
     <div class="alert-act">
       ${picHTML(occ.a.pic)}
       <span class="act-name">${esc(occ.a.name)}</span>
@@ -824,7 +845,7 @@ function renderAlert() {
       ${clockSVG(salimos ? occ.leave : occ.start)}
       <span aria-hidden="true">${MODES[occ.a.mode]?.emoji || ''}</span>
       <small>${salimos ? `Salimos ${hhmm(occ.leave)}` : isRutina(occ.a) ? hhmm(occ.start) : `Empieza ${hhmm(occ.start)}`}</small>
-    </div>
+    </div>`}
     ${items.length ? `<div class="check-grid">${items.map(i => `
       <button class="check-item ${checked.includes(i.id) ? 'checked' : ''}" data-item="${esc(i.id)}" aria-pressed="${checked.includes(i.id)}">
         ${picHTML(i.pic)}<small>${esc(i.name)}</small>
@@ -861,7 +882,7 @@ function checkSchedule() {
   if (Native || !state.settings.alerts) return; // en la app instalada avisa Android
   const now = new Date();
   let changed = false;
-  for (const o of dayList(now)) {
+  for (const o of alertList(now)) {
     const stages = stagesOf(o);
     const i = stages.findIndex(s => now >= s.from && now < s.to);
     if (i < 0 || state.fired[`${o.key}|${stages[i].stage}`]) continue;
@@ -1210,6 +1231,17 @@ function settingsForm() {
         </fieldset>`).join('')}
 
       <h3>Avisos</h3>
+      <label>Contarle todo lo que tiene en el día, a las
+        <input type="time" data-s="resumen" value="${esc(s.resumen || '')}">
+      </label>
+      <p class="hint">Le dice y le muestra lo que le queda del día. Borrá la hora para que no lo haga.</p>
+      <label>Si no toca 👍, repetir el aviso cada (minutos)
+        <input type="number" inputmode="numeric" min="1" max="60" data-s="every" value="${repeatEvery()}">
+      </label>
+      <label>Cuántas veces repetirlo, como máximo
+        <input type="number" inputmode="numeric" min="0" max="20" data-s="veces" value="${repeatTimes()}">
+      </label>
+      <p class="hint">Con 👍 avisa que ya lo hizo, y deja de repetirse.</p>
       <label class="switch"><input type="checkbox" data-s="alerts" ${s.alerts ? 'checked' : ''}> Mostrar los avisos en este dispositivo</label>
       <p class="hint">Dejalo prendido en el celular de él y apagalo en la compu o en el celular de ustedes. Se cambia en cada dispositivo por separado.</p>
       ${Native ? nativeSection() : `<label class="switch"><input type="checkbox" data-s="wake" ${s.wake ? 'checked' : ''}> Mantener la pantalla encendida mientras la app está abierta</label>
@@ -1368,7 +1400,8 @@ function onParentInput(ev) {
       if (v.length === 4) { state.settings.pin = v; save(); toast('PIN cambiado'); }
       return;
     }
-    state.settings[k] = t.type === 'checkbox' ? t.checked : k === 'rate' ? Number(t.value) : t.value;
+    if ((k === 'every' || k === 'veces') && t.value === '') return; // mientras borra para escribir otro número
+    state.settings[k] = t.type === 'checkbox' ? t.checked : (k === 'rate' || k === 'every' || k === 'veces') ? Number(t.value) : t.value;
     if (k === 'rate') $('#rateVal').textContent = Number(t.value).toFixed(2);
     if (k === 'name') renderKid();
     if (k === 'wake') applyWakeLock();

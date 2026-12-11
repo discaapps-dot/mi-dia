@@ -26,8 +26,6 @@ import org.json.JSONObject;
  */
 public class AlertService extends Service {
     static final String FIRE = "FIRE", ACK = "ACK";
-    private static final int REPEATS = 4;
-    private static final long REPEAT_EVERY = 90_000L;
 
     private static AlertService running;
     private static int noteId = 100;
@@ -61,10 +59,20 @@ public class AlertService extends Service {
             next();
             return START_NOT_STICKY;
         }
-        queue.addAll(Store.takeDue(this));
+        java.util.List<JSONObject> due = Store.takeDue(this);
         if (current == null) {
+            queue.addAll(due);
             // Android exige mostrar una notificación apenas arranca, aunque no haya nada que avisar
             if (queue.isEmpty()) foreground(note("Mi Día", "", "", "", true));
+            next();
+        } else if (!due.isEmpty()) {
+            // Un aviso nuevo no espera a que él toque 👍 en el anterior: pasa adelante.
+            // El anterior vuelve a la fila, salvo que sea de la misma actividad (ya no sirve).
+            JSONObject old = current;
+            queue.addAll(0, due);
+            boolean same = false;
+            for (JSONObject n : due) same |= n.optString("key").equals(old.optString("key"));
+            if (!same) queue.addLast(old);
             next();
         }
         return START_NOT_STICKY;
@@ -74,13 +82,14 @@ public class AlertService extends Service {
         handler.removeCallbacksAndMessages(null);
         stopSound();
         current = queue.poll();
+        while (current != null && current.optLong("until") + 60 * 60_000L < System.currentTimeMillis()) current = queue.poll();
         if (current == null) {
             stopForeground(STOP_FOREGROUND_REMOVE);
             getSystemService(NotificationManager.class).cancelAll();
             stopSelf();
             return;
         }
-        wake.acquire(REPEAT_EVERY * (REPEATS + 2));
+        wake.acquire(repeatEvery() * (Store.times(this) + 2));
         noteId++;
         show(MainActivity.visible);
         if (!MainActivity.visible) for (int s = 1; s <= 15; s++) handler.postDelayed(this::hushIfVisible, s * 1000L);
@@ -104,12 +113,22 @@ public class AlertService extends Service {
         if (!hushed && current != null && MainActivity.visible) show(true);
     }
 
+    private long repeatEvery() { return Store.every(this) * 60_000L; }
+
     private void ring(int times) {
-        if (times > REPEATS) { giveUp(); return; }
+        if (times > Store.times(this)) { giveUp(); return; }
         chime();
         JSONObject a = current;
         handler.postDelayed(() -> Voice.say(this, a.optString("text"), Store.rate(this), true), 1200);
-        handler.postDelayed(() -> ring(times + 1), REPEAT_EVERY);
+        // Con la pantalla a la vista se sigue mostrando; al repetir, vuelve a llamar la atención
+        if (times > 0) {
+            show(false);
+            if (MainActivity.visible || android.provider.Settings.canDrawOverlays(this)) {
+                startActivity(MainActivity.alertIntent(this, a.optString("key"), a.optString("stage")));
+            }
+            for (int s = 1; s <= 15; s++) handler.postDelayed(this::hushIfVisible, s * 1000L);
+        }
+        handler.postDelayed(() -> ring(times + 1), repeatEvery());
     }
 
     /** Nadie tocó 👍: deja de sonar, pero la notificación queda a la vista. */

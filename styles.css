@@ -266,3 +266,9 @@ h3.section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--li
 .choose { background: rgba(31,42,51,.55); z-index: 95; }
 .choose-btns { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .choose-btns .btn { padding: 14px; text-decoration: none; }
+
+/* ===== Resumen del día ===== */
+.alert.resumen { background: var(--primary-soft); }
+.day-pics { justify-content: center; max-width: 520px; }
+.day-pics .chip { box-shadow: var(--shadow); }
+.day-pics .chip .pic { --s: 72px; }

@@ -22,7 +22,7 @@ sleep 3; shot 1-inicio
 echo "✅ la app abre y manda la agenda"
 
 # Una rutina dentro de 2 minutos
-js 'const t=new Date(Date.now()+120000);state.settings.name="Prueba";state.activities=[{id:"p",kind:"rutina",name:"Lavarse los dientes",aliases:"",say:"",pic:emo("🪥"),time:hhmm(t),times:[hhmm(t)],repeat:"weekly",days:[0,1,2,3,4,5,6],items:[]}];save();renderKid();hhmm(t)'
+js 'const t=new Date(Date.now()+120000);state.settings.name="Prueba";state.settings.every=1;state.settings.veces=1;state.activities=[{id:"p",kind:"rutina",name:"Lavarse los dientes",aliases:"",say:"",pic:emo("🪥"),time:hhmm(t),times:[hhmm(t)],repeat:"weekly",days:[0,1,2,3,4,5,6],items:[]}];save();renderKid();hhmm(t)'
 sleep 4; log | tail -5
 
 # App cerrada (sin proceso) y pantalla apagada
@@ -40,6 +40,10 @@ wait_log "alarma" 150 || fail "la alarma no sonó"
 echo "✅ la alarma sonó con la app cerrada"
 wait_log "habla" 30 && echo "✅ habló: $(log | grep habla | tail -1)" || echo "⚠️ el celular virtual no pudo hablar"
 sleep 15; shot 2-aviso
+# Nadie toca 👍: al minuto lo tiene que repetir
+for _ in $(seq 1 80); do [ "$(log | grep -c "habla (")" -ge 2 ] && break; sleep 1; done
+[ "$(log | grep -c "habla (")" -ge 2 ] || fail "no repitió el aviso"
+echo "✅ lo repitió porque no tocó 👍"
 adb shell dumpsys power | grep -q "mWakefulness=Awake" || fail "la pantalla no se prendió"
 adb shell dumpsys activity activities | grep -i "ResumedActivity" | grep -q "$PKG" || fail "el aviso no apareció en pantalla"
 echo "✅ se prendió la pantalla y apareció el aviso"

@@ -20,7 +20,7 @@ function upcomingAlerts(now = new Date()) {
   if (!state.settings.alerts) return [];
   const out = [];
   for (let i = 0; i < NATIVE_DAYS; i++) {
-    for (const o of dayList(addDays(now, i))) {
+    for (const o of alertList(addDays(now, i))) {
       for (const s of stagesOf(o)) {
         if (s.to <= now || s.from >= s.to) continue;
         out.push({
@@ -44,7 +44,7 @@ let scheduleTimer = null;
 function pushSchedule(now = false) {
   if (!Native) return;
   clearTimeout(scheduleTimer);
-  const run = () => Native.schedule(JSON.stringify({ rate: Number(state.settings.rate) || 1, alerts: upcomingAlerts() }));
+  const run = () => Native.schedule(JSON.stringify({ rate: Number(state.settings.rate) || 1, every: repeatEvery(), times: repeatTimes(), alerts: upcomingAlerts() }));
   if (now) run(); else scheduleTimer = setTimeout(run, 300);
 }
 
@@ -61,7 +61,7 @@ function openNativeAlert(key, stage) {
   const now = new Date();
   const occ = key === 'test'
     ? { ...occurrence({ id: 'test', kind: 'rutina', name: 'Aviso de prueba', pic: emo('👋'), items: [] }, now, hhmm(now)), key }
-    : [...dayList(now), ...dayList(addDays(now, -1))].find(o => o.key === key);
+    : [...alertList(now), ...alertList(addDays(now, -1))].find(o => o.key === key);
   if (!occ || !STAGES[stage]) return;
   $('#start').hidden = true;
   if (currentAlert && !currentAlert.native && !currentAlert.test) alertQueue.length = 0;
