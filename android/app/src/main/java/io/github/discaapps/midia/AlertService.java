@@ -64,7 +64,7 @@ public class AlertService extends Service {
         queue.addAll(Store.takeDue(this));
         if (current == null) {
             // Android exige mostrar una notificación apenas arranca, aunque no haya nada que avisar
-            if (queue.isEmpty()) foreground(note("Mi Día", "", "", ""));
+            if (queue.isEmpty()) foreground(note("Mi Día", "", "", "", true));
             next();
         }
         return START_NOT_STICKY;
@@ -82,14 +82,26 @@ public class AlertService extends Service {
         }
         wake.acquire(REPEAT_EVERY * (REPEATS + 2));
         noteId++;
-        foreground(note(current.optString("title") + " " + current.optString("name"), current.optString("text"),
-            current.optString("key"), current.optString("stage")));
+        show(MainActivity.visible);
+        if (!MainActivity.visible) for (int s = 1; s <= 15; s++) handler.postDelayed(this::hushIfVisible, s * 1000L);
         // Con la app a la vista, o con permiso para abrirse sobre otras, se muestra directamente.
         // Con el celular bloqueado la abre la notificación de pantalla completa.
         if (MainActivity.visible || Settings.canDrawOverlays(this)) {
             startActivity(MainActivity.alertIntent(this, current.optString("key"), current.optString("stage")));
         }
         ring(0);
+    }
+
+    private boolean hushed;
+
+    private void show(boolean quiet) {
+        hushed = quiet;
+        foreground(note(current.optString("title") + " " + current.optString("name"), current.optString("text"),
+            current.optString("key"), current.optString("stage"), quiet));
+    }
+
+    private void hushIfVisible() {
+        if (!hushed && current != null && MainActivity.visible) show(true);
     }
 
     private void ring(int times) {
@@ -127,12 +139,12 @@ public class AlertService extends Service {
         else startForeground(noteId, n);
     }
 
-    private Notification note(String title, String text, String key, String stage) {
+    private Notification note(String title, String text, String key, String stage, boolean quiet) {
         PendingIntent open = PendingIntent.getActivity(this, 3, MainActivity.alertIntent(this, key, stage),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent ok = PendingIntent.getService(this, 4, new Intent(this, AlertService.class).setAction(ACK),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, App.CHANNEL)
+        Notification.Builder n = new Notification.Builder(this, quiet ? App.QUIET : App.CHANNEL)
             .setSmallIcon(R.drawable.ic_note)
             .setColor(0xFF1F7A6E)
             .setContentTitle(title)
@@ -141,9 +153,9 @@ public class AlertService extends Service {
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)
-            .setFullScreenIntent(open, true)
-            .addAction(new Notification.Action.Builder(null, "👍 Listo", ok).build())
-            .build();
+            .addAction(new Notification.Action.Builder(null, "👍 Listo", ok).build());
+        if (!quiet) n.setFullScreenIntent(open, true);
+        return n.build();
     }
 
     @Override

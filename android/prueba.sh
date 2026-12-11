@@ -27,11 +27,16 @@ sleep 4; log | tail -5
 
 # App cerrada (sin proceso) y pantalla apagada
 adb shell input keyevent KEYCODE_HOME; sleep 2
-adb shell am kill $PKG; sleep 1
-adb shell pidof $PKG && echo "aviso: el proceso sigue vivo" || echo "✅ la app quedó cerrada"
+# Se mata el proceso de verdad, como hace Android cuando necesita memoria
+adb root > /dev/null; adb wait-for-device; sleep 2
+PID=$(adb shell pidof $PKG | tr -d '\r')
+[ -n "$PID" ] && adb shell kill -9 $PID; sleep 2
+[ -z "$(adb shell pidof $PKG | tr -d '\r')" ] || fail "el proceso sigue vivo: la prueba no serviría"
+echo "✅ la app quedó cerrada (sin proceso)"
 adb shell input keyevent KEYCODE_SLEEP
 adb logcat -c
 wait_log "alarma" 150 || fail "la alarma no sonó"
+[ "$(adb shell pidof $PKG | tr -d '\r')" != "$PID" ] || fail "es el mismo proceso de antes"
 echo "✅ la alarma sonó con la app cerrada"
 wait_log "habla" 30 && echo "✅ habló: $(log | grep habla | tail -1)" || echo "⚠️ el celular virtual no pudo hablar"
 sleep 15; shot 2-aviso
