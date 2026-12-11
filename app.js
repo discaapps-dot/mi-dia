@@ -21,7 +21,12 @@ const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 
 const MODES = {
   pie: { label: 'A pie', emoji: '🚶', phrase: 'Vas caminando' },
   auto: { label: 'Lo llevamos', emoji: '🚗', phrase: 'Te llevamos en auto' },
+  casa: { label: 'En casa', emoji: '🏠', phrase: 'Es en casa' },
 };
+// Tipos de actividad: las rutinas (lavarse los dientes, bañarse) tienen kind 'rutina' y una
+// lista de horarios en "times". El resto son actividades, que pueden ser salidas o en casa.
+const isRutina = a => a.kind === 'rutina';
+const isOuting = a => !isRutina(a) && a.mode !== 'casa';
 
 const dateKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const startOfDay = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
@@ -48,7 +53,7 @@ function defaultState() {
       voiceURI: '',
       wake: true,
       alerts: true, // este dispositivo muestra los avisos de alistarse/salir
-      defaults: { pie: { travel: 10, prep: 20 }, auto: { travel: 20, prep: 15 } },
+      defaults: { pie: { travel: 10, prep: 20 }, auto: { travel: 20, prep: 15 }, casa: { travel: 0, prep: 10 } },
     },
     items: [
       { id: 'mochila', name: 'Mochila', pic: emo('🎒'), always: true },
@@ -63,19 +68,23 @@ function defaultState() {
       { id: uid(), name: 'Fonoaudiología', aliases: 'fono', pic: emo('🗣️'), time: '17:00', repeat: 'weekly', days: [1, 3], date: '', mode: 'auto', travel: 20, prep: 15, items: ['agua'] },
       { id: uid(), name: 'Natación', aliases: 'pileta', pic: emo('🏊'), time: '18:30', repeat: 'weekly', days: [2, 4], date: '', mode: 'pie', travel: 10, prep: 20, items: ['malla', 'agua'] },
       { id: uid(), name: 'Terapia ocupacional', aliases: 'terapia, to', pic: emo('🧩'), time: '10:00', repeat: 'weekly', days: [5, 6], date: '', mode: 'auto', travel: 15, prep: 15, items: ['campera'] },
+      { id: uid(), kind: 'rutina', name: 'Lavarse los dientes', aliases: 'dientes, cepillo', say: '', pic: emo('🪥'), time: '08:30', times: ['08:30', '21:30'], repeat: 'weekly', days: [0, 1, 2, 3, 4, 5, 6], items: [] },
     ],
     fired: {},   // avisos ya mostrados: "actId|fecha|prep"
     checks: {},  // cosas tildadas: "actId|fecha" -> [itemId]
   };
 }
 
+// Completa una agenda guardada por una versión anterior con lo que le falte.
+function withDefaults(s) {
+  const d = defaultState();
+  return { ...d, ...s, settings: { ...d.settings, ...s.settings, defaults: { ...d.settings.defaults, ...(s.settings || {}).defaults } } };
+}
+
 function loadState() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (s && Array.isArray(s.activities)) {
-      const d = defaultState();
-      return { ...d, ...s, settings: { ...d.settings, ...s.settings, defaults: { ...d.settings.defaults, ...(s.settings || {}).defaults } } };
-    }
+    if (s && Array.isArray(s.activities)) return withDefaults(s);
   } catch { /* sin almacenamiento */ }
   return defaultState();
 }
@@ -335,16 +344,27 @@ function occursOn(a, day) {
   return (a.days || []).includes(day.getDay());
 }
 
-function occurrence(a, day) {
-  const [h, m] = (a.time || '00:00').split(':').map(Number);
+function occurrence(a, day, time = a.time) {
+  const [h, m] = (time || '00:00').split(':').map(Number);
   const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
-  const leave = new Date(start - (Number(a.travel) || 0) * MIN);
-  const prep = new Date(leave - (Number(a.prep) || 0) * MIN);
-  return { a, start, leave, prep, key: `${a.id}|${dateKey(day)}` };
+  const leave = new Date(start - (isOuting(a) ? Number(a.travel) || 0 : 0) * MIN);
+  const prep = new Date(leave - (isRutina(a) ? 0 : Number(a.prep) || 0) * MIN);
+  const key = `${a.id}|${dateKey(day)}`;
+  return { a, start, leave, prep, key: isRutina(a) ? `${key}|${time}` : key };
 }
 
 function dayList(day) {
-  return state.activities.filter(a => occursOn(a, day)).map(a => occurrence(a, day)).sort((x, y) => x.start - y.start);
+  return state.activities.filter(a => occursOn(a, day))
+    .flatMap(a => isRutina(a) ? (a.times || [a.time]).map(t => occurrence(a, day, t)) : [occurrence(a, day)])
+    .sort((x, y) => x.start - y.start);
+}
+
+// Avisos de cada ocurrencia, en orden, y hasta cuándo tiene sentido mostrarlos.
+function stagesOf(o) {
+  const after = n => new Date(+o.start + n * MIN);
+  if (isRutina(o.a)) return [{ stage: 'rutina', from: o.start, to: after(30) }];
+  if (!isOuting(o.a)) return [{ stage: 'prep', from: o.prep, to: o.start }, { stage: 'start', from: o.start, to: after(15) }];
+  return [{ stage: 'prep', from: o.prep, to: o.leave }, { stage: 'leave', from: o.leave, to: o.start }];
 }
 
 function nextOccurrence(now = new Date(), filter = () => true) {
@@ -355,8 +375,9 @@ function nextOccurrence(now = new Date(), filter = () => true) {
   return null;
 }
 
+// Las cosas marcadas "siempre" son para salir: en casa solo cuentan las elegidas.
 function itemsFor(a) {
-  const ids = new Set([...state.items.filter(i => i.always).map(i => i.id), ...(a.items || [])]);
+  const ids = new Set([...(isOuting(a) ? state.items.filter(i => i.always).map(i => i.id) : []), ...(a.items || [])]);
   return state.items.filter(i => ids.has(i.id));
 }
 
@@ -400,6 +421,16 @@ function diaRelativo(d, now = new Date()) {
 function fechaLarga(d) { return `${DAYS[d.getDay()]} ${d.getDate()} de ${MONTHS[d.getMonth()]}`; }
 const nombre = () => (state.settings.name || '').trim();
 const conNombre = txt => nombre() ? `${nombre()}, ${txt}` : txt.replace(/^(¡?)(.)/, (_, a, b) => a + b.toUpperCase());
+
+const mayus = txt => txt.charAt(0).toUpperCase() + txt.slice(1);
+
+// Cómo se le dice una rutina: "Lavarse los dientes" -> "lavarte los dientes".
+function accion(a) {
+  const own = (a.say || '').trim().replace(/[.!¡]+$/, '');
+  if (own) return own;
+  const n = (a.name || '').trim();
+  return (n.charAt(0).toLowerCase() + n.slice(1)).replace(/^(\S*[aeií]r)se(?=\s|$)/, '$1te');
+}
 
 /* ---------- Voz (hablar) ---------- */
 let voices = [];
@@ -505,14 +536,16 @@ function renderKid() {
     : `<span class="strip-empty" aria-label="Hoy no hay actividades">😴</span>`;
 }
 
+const modePic = a => isRutina(a) ? [] : [{ pic: emo(MODES[a.mode]?.emoji || '📍'), label: '' }];
+
 function describeNext() {
   const now = new Date();
   const o = nextOccurrence(now);
   if (!o) return { say: 'Por ahora no tenés actividades.', pics: [] };
   const mode = MODES[o.a.mode]?.phrase || '';
   return {
-    say: `Lo próximo es ${o.a.name}, ${diaRelativo(o.start, now)} a ${horaHablada(o.start)}. ${/^1 (hora|minuto)$/.test(duracion(o.start - now)) ? 'Falta' : 'Faltan'} ${duracion(o.start - now)}. ${mode}.`,
-    pics: [{ pic: o.a.pic, label: hhmm(o.start) }, { pic: emo(MODES[o.a.mode]?.emoji || '📍'), label: '' }],
+    say: `Lo próximo es ${isRutina(o.a) ? accion(o.a) : o.a.name}, ${diaRelativo(o.start, now)} a ${horaHablada(o.start)}. ${/^1 (hora|minuto)$|^un momento$/.test(duracion(o.start - now)) ? 'Falta' : 'Faltan'} ${duracion(o.start - now)}.${mode ? ` ${mode}.` : ''}`,
+    pics: [{ pic: o.a.pic, label: hhmm(o.start) }, ...modePic(o.a)],
   };
 }
 
@@ -538,21 +571,33 @@ function answerDay(day, now = new Date()) {
   const rel = diaRelativo(day, now);
   const isToday = rel === 'hoy';
   const pending = isToday ? list.filter(o => o.start > now) : list;
-  if (!list.length) return { say: `${rel.charAt(0).toUpperCase() + rel.slice(1)} no tenés actividades. ¡Día libre!`, pics: [{ pic: emo('😎'), label: '' }] };
+  if (!list.length) return { say: `${mayus(rel)} no tenés actividades. ¡Día libre!`, pics: [{ pic: emo('😎'), label: '' }] };
   if (!pending.length) return { say: 'Hoy ya terminaste todas tus actividades. ¡Muy bien!', pics: [{ pic: emo('⭐'), label: '' }] };
-  const frases = pending.map(o => `${o.a.name} a ${horaHablada(o.start)}`);
-  const intro = isToday && pending.length < list.length ? 'Hoy te queda' : `${rel.charAt(0).toUpperCase() + rel.slice(1)} tenés`;
-  return { say: `${intro}: ${listJoin(frases)}.`, pics: pending.map(o => ({ pic: o.a.pic, label: hhmm(o.start) })) };
+
+  const allActs = list.filter(o => !isRutina(o.a));
+  const acts = pending.filter(o => !isRutina(o.a));
+  let say;
+  if (acts.length) {
+    const intro = acts.length < allActs.length ? 'Hoy te queda' : `${mayus(rel)} tenés`;
+    say = `${intro}: ${listJoin(acts.map(o => `${o.a.name}${o.a.mode === 'casa' ? ' en casa' : ''} a ${horaHablada(o.start)}`))}.`;
+  } else if (allActs.length) say = 'Hoy ya terminaste tus actividades.';
+  else say = `${mayus(rel)} no tenés actividades.`;
+
+  // Las rutinas van aparte; si una se repite en el día, se dice una sola vez con sus horarios.
+  const rutinas = new Map();
+  for (const o of pending) if (isRutina(o.a)) rutinas.set(o.a, [...(rutinas.get(o.a) || []), `a ${horaHablada(o.start)}`]);
+  if (rutinas.size) say += ` Acordate ${listJoin([...rutinas].map(([a, horas]) => `de ${accion(a)} ${listJoin(horas)}`))}.`;
+  return { say, pics: pending.map(o => ({ pic: o.a.pic, label: hhmm(o.start) })) };
 }
 
 function answerItems(o) {
   if (!o) return { say: 'No tenés actividades próximas.', pics: [] };
   const items = itemsFor(o.a);
-  if (!items.length) return { say: `Para ${o.a.name} no hace falta llevar nada especial.`, pics: [{ pic: o.a.pic, label: '' }] };
-  return {
-    say: `Para ${o.a.name} tenés que llevar: ${listJoin(items.map(i => i.name.toLowerCase()))}.`,
-    pics: items.map(i => ({ pic: i.pic, label: i.name })),
-  };
+  const lista = listJoin(items.map(i => i.name.toLowerCase()));
+  const pics = items.length ? items.map(i => ({ pic: i.pic, label: i.name })) : [{ pic: o.a.pic, label: '' }];
+  if (isRutina(o.a)) return { say: items.length ? `Para ${accion(o.a)} necesitás: ${lista}.` : `Para ${accion(o.a)} no necesitás nada especial.`, pics };
+  if (!isOuting(o.a)) return { say: `${o.a.name} es en casa. ${items.length ? `Necesitás: ${lista}.` : 'No necesitás nada especial.'}`, pics };
+  return { say: items.length ? `Para ${o.a.name} tenés que llevar: ${lista}.` : `Para ${o.a.name} no hace falta llevar nada especial.`, pics };
 }
 
 function answer(raw) {
@@ -571,13 +616,14 @@ function answer(raw) {
     const o = nextOccurrence(now, a => a.id === act.id);
     if (!o) return { say: `No encontré cuándo es ${act.name}.`, pics: [{ pic: act.pic, label: '' }] };
     if (/llev|necesit|mochila/.test(t)) return answerItems(o);
+    const cuando = `${diaRelativo(o.start, now)} a ${horaHablada(o.start)}`;
     return {
-      say: `${act.name} es ${diaRelativo(o.start, now)} a ${horaHablada(o.start)}. ${MODES[act.mode]?.phrase || ''}.`,
-      pics: [{ pic: act.pic, label: hhmm(o.start) }, { pic: emo(MODES[act.mode]?.emoji || '📍'), label: '' }],
+      say: isRutina(act) ? `Tenés que ${accion(act)} ${cuando}.` : `${act.name} es ${cuando}. ${MODES[act.mode]?.phrase || ''}.`,
+      pics: [{ pic: act.pic, label: hhmm(o.start) }, ...modePic(act)],
     };
   }
 
-  if (/llev|necesit|mochila|preparo|alist/.test(t)) return answerItems(nextOccurrence(now));
+  if (/llev|necesit|mochila|preparo|alist/.test(t)) return answerItems(nextOccurrence(now, a => !isRutina(a)));
   if (/que hora|hora es/.test(t)) return { say: `Son ${horaHablada(now)}.`, pics: [{ html: clockSVG(now), label: hhmm(now) }] };
   if (/que dia|fecha|que es hoy/.test(t)) return { say: `Hoy es ${fechaLarga(now)}.`, pics: [{ pic: emo('📅'), label: '' }] };
   if (/pasado manana/.test(t)) return answerDay(addDays(now, 2), now);
@@ -589,9 +635,9 @@ function answer(raw) {
   }
   if (/manana/.test(t) && !/a la manana|de la manana/.test(t)) return answerDay(addDays(now, 1), now);
   if (/como voy|camin|en auto|me llev/.test(t)) {
-    const o = nextOccurrence(now);
+    const o = nextOccurrence(now, a => !isRutina(a));
     if (!o) return { say: 'No tenés actividades próximas.', pics: [] };
-    return { say: `A ${o.a.name}: ${MODES[o.a.mode]?.phrase || ''}.`, pics: [{ pic: o.a.pic, label: '' }, { pic: emo(MODES[o.a.mode]?.emoji || ''), label: '' }] };
+    return { say: isOuting(o.a) ? `A ${o.a.name}: ${MODES[o.a.mode]?.phrase || ''}.` : `${o.a.name} es en casa.`, pics: [{ pic: o.a.pic, label: '' }, { pic: emo(MODES[o.a.mode]?.emoji || ''), label: '' }] };
   }
   if (/sigue|proxim|despues|ahora|cuando|falta/.test(t)) return describeNext();
   if (/hoy|tengo|agenda|toca|hacer/.test(t)) return answerDay(now, now);
@@ -619,7 +665,7 @@ function showAnswer(res, heard = '') {
 const QUICK = {
   hoy: () => answerDay(new Date()),
   sigue: () => describeNext(),
-  llevo: () => answerItems(nextOccurrence()),
+  llevo: () => answerItems(nextOccurrence(new Date(), a => !isRutina(a))),
   hora: () => answer('que hora es'),
 };
 
@@ -668,8 +714,14 @@ function listen() {
 }
 
 /* =====================================================================
-   AVISOS (alistarse / salir)
+   AVISOS (alistarse / salir / empezar en casa / rutinas)
    ===================================================================== */
+const STAGES = {
+  prep: { emoji: '👕', title: '¡A alistarse!', ok: 'Ya voy', bye: '¡Bien! A prepararse.', test: 'alistarse' },
+  leave: { emoji: '🚪', title: '¡Hora de salir!', ok: 'Listo', bye: '¡Que te vaya muy bien!', test: 'salir' },
+  start: { emoji: '🏠', title: '¡A empezar!', ok: 'Listo', bye: '¡Que lo disfrutes!', test: 'empezar' },
+  rutina: { emoji: '⏰', title: '¡Es la hora!', ok: 'Listo', bye: '¡Muy bien!', test: 'la rutina' },
+};
 let currentAlert = null;     // { occ, stage, test }
 let alertRepeat = null;
 const alertQueue = [];
@@ -685,22 +737,23 @@ const itemSay = i => (i.say || '').trim().replace(/[.!¡]+$/, '');
 
 function alertSpeech(occ, stage) {
   const now = new Date();
-  const its = itemsFor(occ.a);
-  const all = its.map(i => i.name.toLowerCase());
-  const mode = MODES[occ.a.mode]?.phrase || '';
+  const a = occ.a;
+  const its = itemsFor(a);
+  const fijate = arr => arr.length ? ` Fijate si tenés: ${listJoin(arr.map(i => i.name.toLowerCase()))}.` : '';
+  const mode = MODES[a.mode]?.phrase || '';
+  if (stage === 'rutina') return conNombre(`es hora de ${accion(a)}.${fijate(its)}`);
+  if (stage === 'start') return conNombre(`¡es hora de empezar! Ahora toca ${a.name}, en casa.${fijate(its)}`);
   if (stage === 'prep') {
-    const falta = occ.leave > now ? ` Salimos en ${duracion(occ.leave - now)}.` : '';
+    const casa = !isOuting(a);
+    const falta = occ.leave > now ? ` ${casa ? 'Empezamos' : 'Salimos'} en ${duracion(occ.leave - now)}.` : '';
     // Las cosas con "qué decirle" se dicen como acciones; las demás, como lista.
     const acciones = its.filter(itemSay).map(itemSay);
-    const resto = its.filter(i => !itemSay(i)).map(i => i.name.toLowerCase());
-    const lista = resto.length ? ` Fijate si tenés: ${listJoin(resto)}.` : '';
     const inicio = acciones.length
-      ? conNombre(`es hora de ${listJoin(acciones)}. Vamos a ${occ.a.name}.`)
-      : conNombre(`es hora de alistarte para ${occ.a.name}.`);
-    return `${inicio}${falta} ${mode}.${lista}`;
+      ? conNombre(`es hora de ${listJoin(acciones)}. ${casa ? 'Después toca' : 'Vamos a'} ${a.name}.`)
+      : conNombre(`es hora de alistarte para ${a.name}.`);
+    return `${inicio}${falta} ${mode}.${fijate(its.filter(i => !itemSay(i)))}`;
   }
-  const lleva = all.length ? ` Fijate si tenés: ${listJoin(all)}.` : '';
-  return conNombre(`¡es hora de salir para ${occ.a.name}! ${mode}.${lleva}`);
+  return conNombre(`¡es hora de salir para ${a.name}! ${mode}.${fijate(its)}`);
 }
 
 function openAlert(occ, stage, test = false) {
@@ -725,21 +778,22 @@ function renderAlert() {
   const items = itemsFor(occ.a);
   const checked = checksFor(occ, test);
   const allDone = items.length > 0 && items.every(i => checked.includes(i.id));
+  const salimos = stage === 'prep' && isOuting(occ.a);
   el.className = `overlay alert ${stage}`;
   el.hidden = false;
   el.innerHTML = `
     <div class="alert-stage">
-      <span class="stage-emoji" aria-hidden="true">${stage === 'prep' ? '👕' : '🚪'}</span>
-      <span>${stage === 'prep' ? '¡A alistarse!' : '¡Hora de salir!'}</span>
+      <span class="stage-emoji" aria-hidden="true">${STAGES[stage].emoji}</span>
+      <span>${STAGES[stage].title}</span>
     </div>
     <div class="alert-act">
       ${picHTML(occ.a.pic)}
       <span class="act-name">${esc(occ.a.name)}</span>
     </div>
     <div class="alert-meta">
-      ${clockSVG(stage === 'prep' ? occ.leave : occ.start)}
+      ${clockSVG(salimos ? occ.leave : occ.start)}
       <span aria-hidden="true">${MODES[occ.a.mode]?.emoji || ''}</span>
-      <small>${stage === 'prep' ? `Salimos ${hhmm(occ.leave)}` : `Empieza ${hhmm(occ.start)}`}</small>
+      <small>${salimos ? `Salimos ${hhmm(occ.leave)}` : isRutina(occ.a) ? hhmm(occ.start) : `Empieza ${hhmm(occ.start)}`}</small>
     </div>
     ${items.length ? `<div class="check-grid">${items.map(i => `
       <button class="check-item ${checked.includes(i.id) ? 'checked' : ''}" data-item="${esc(i.id)}" aria-pressed="${checked.includes(i.id)}">
@@ -748,7 +802,7 @@ function renderAlert() {
     ${allDone ? `<div class="celebrate" aria-hidden="true">🎉</div>` : ''}
     <div class="alert-actions">
       <button class="btn-round" data-alert="repeat" aria-label="Escuchar de nuevo">🔊</button>
-      <button class="btn-ok" data-alert="ok" aria-label="${stage === 'prep' ? 'Ya voy' : 'Listo'}">👍</button>
+      <button class="btn-ok" data-alert="ok" aria-label="${STAGES[stage].ok}">👍</button>
     </div>`;
 }
 
@@ -764,7 +818,7 @@ function closeAlert() {
 
 async function notifyIfHidden(occ, stage) {
   if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') return;
-  const title = stage === 'prep' ? `👕 A alistarse: ${occ.a.name}` : `🚪 Hora de salir: ${occ.a.name}`;
+  const title = `${STAGES[stage].emoji} ${STAGES[stage].title} ${occ.a.name}`;
   const opts = { body: alertSpeech(occ, stage), tag: occ.key + stage, renotify: true, requireInteraction: true };
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
@@ -777,14 +831,13 @@ function checkSchedule() {
   const now = new Date();
   let changed = false;
   for (const o of dayList(now)) {
-    const kp = `${o.key}|prep`, kl = `${o.key}|leave`;
-    if (!state.fired[kl] && now >= o.leave && now < o.start) {
-      state.fired[kl] = state.fired[kp] = true; changed = true;
-      openAlert(o, 'leave');
-    } else if (!state.fired[kp] && now >= o.prep && now < o.leave) {
-      state.fired[kp] = true; changed = true;
-      openAlert(o, 'prep');
-    }
+    const stages = stagesOf(o);
+    const i = stages.findIndex(s => now >= s.from && now < s.to);
+    if (i < 0 || state.fired[`${o.key}|${stages[i].stage}`]) continue;
+    // Si se llegó tarde a un aviso, los anteriores ya no se muestran
+    stages.slice(0, i + 1).forEach(s => { state.fired[`${o.key}|${s.stage}`] = true; });
+    changed = true;
+    openAlert(o, stages[i].stage);
   }
   if (changed) save();
 }
@@ -836,7 +889,11 @@ function startEditing(a) {
 
 function saveEditing() {
   if (!editing.name.trim()) { toast('Falta el nombre'); return false; }
-  if (!editing.time) { toast('Falta la hora'); return false; }
+  if (isRutina(editing)) {
+    editing.times = [...new Set(editing.times.filter(Boolean))].sort();
+    editing.time = editing.times[0];
+  }
+  if (!editing.time) { toast('Falta la hora'); if (isRutina(editing)) editing.times = ['']; return false; }
   if (editing.repeat === 'once' && !editing.date) { toast('Falta la fecha'); return false; }
   if (editing.repeat !== 'once' && !editing.days.length) { toast('Elegí al menos un día'); return false; }
   editing.name = editing.name.trim();
@@ -878,7 +935,7 @@ function closeParent() {
 function renderParent() {
   $$('.p-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === pTab));
   const body = $('#pBody');
-  if (pTab === 'acts') body.innerHTML = editing ? actForm() : actList();
+  if (pTab === 'acts') body.innerHTML = !editing ? actList() : isRutina(editing) ? rutinaForm() : actForm();
   else if (pTab === 'items') body.innerHTML = itemList();
   else { body.innerHTML = settingsForm(); drawQR(); }
   if (pTab === 'acts' && editing) updateSummary();
@@ -891,17 +948,100 @@ function scheduleText(a) {
   return `${when} · ${a.time} · ${MODES[a.mode]?.emoji || ''} ${MODES[a.mode]?.label || ''}`;
 }
 
+// Ideas para empezar; los horarios se ajustan antes de guardar.
+const RUTINAS = [
+  { name: 'Lavarse los dientes', pic: '🪥', times: ['08:30', '21:30'], aliases: 'dientes, cepillo' },
+  { name: 'Bañarse', pic: '🚿', times: ['20:00'], aliases: 'baño, ducha, bañarme' },
+  { name: 'Vestirse', pic: '👕', times: ['09:00'], aliases: 'ropa, vestirme' },
+  { name: 'Lavarse las manos', pic: '🧼', times: ['12:30'], aliases: 'manos' },
+  { name: 'Tender la cama', pic: '🛏️', times: ['09:30'], aliases: 'cama' },
+  { name: 'Irse a dormir', pic: '😴', times: ['22:00'], aliases: 'dormir' },
+];
+
+function rutinaText(a) {
+  const days = a.days || [];
+  const when = days.length === 7 ? 'todos los días' : DAY_ORDER.filter(d => days.includes(d)).map(d => DAYS[d].slice(0, 3)).join(', ') || 'sin días';
+  return `${when} · ${(a.times || [a.time]).join(', ')}`;
+}
+
 function actList() {
-  const acts = [...state.activities].sort((x, y) => x.time.localeCompare(y.time));
-  return `
-    <div class="btn-row"><button class="btn primary" data-do="new-act">+ Nueva actividad</button></div>
+  const sorted = [...state.activities].sort((x, y) => (x.time || '').localeCompare(y.time || ''));
+  const rows = (list, text, empty) => `
     <div class="list">
-      ${acts.length ? acts.map(a => `
+      ${list.length ? list.map(a => `
         <div class="row">
           ${picHTML(a.pic)}
-          <div class="grow"><div class="title">${esc(a.name)}</div><div class="sub">${esc(scheduleText(a))}</div></div>
+          <div class="grow"><div class="title">${esc(a.name)}</div><div class="sub">${esc(text(a))}</div></div>
           <button class="btn small" data-do="edit-act" data-id="${a.id}">Editar</button>
-        </div>`).join('') : '<p class="hint">Todavía no hay actividades.</p>'}
+        </div>`).join('') : `<p class="hint">${empty}</p>`}
+    </div>`;
+  const ideas = RUTINAS.filter(r => !state.activities.some(a => norm(a.name) === norm(r.name)));
+  return `
+    <h3>Actividades</h3>
+    ${rows(sorted.filter(a => !isRutina(a)), scheduleText, 'Todavía no hay actividades.')}
+    <div class="btn-row"><button class="btn primary" data-do="new-act">+ Nueva actividad</button></div>
+
+    <h3 class="section">Rutinas de todos los días</h3>
+    <p class="hint">Cosas cotidianas, como lavarse los dientes o bañarse. La app le avisa a la hora que elijan.</p>
+    ${rows(sorted.filter(isRutina), rutinaText, 'Todavía no hay rutinas.')}
+    ${ideas.length ? `<div class="chips ideas">${ideas.map(r => `<button class="chip-tog" data-do="new-rutina" data-v="${esc(r.name)}">${picHTML(emo(r.pic))}${esc(r.name)}</button>`).join('')}</div>` : ''}
+    <div class="btn-row"><button class="btn primary" data-do="new-rutina">+ Nueva rutina</button></div>`;
+}
+
+const daysSeg = e => `<div class="seg days">${DAY_ORDER.map(d => `<button data-do="day" data-v="${d}" class="${(e.days || []).includes(d) ? 'on' : ''}" aria-label="${DAYS[d]}">${DAY_SHORT[d]}</button>`).join('')}</div>`;
+
+function itemChips(e) {
+  return `<div class="chips">${state.items.map(i => {
+    const fixed = i.always && isOuting(e);
+    const on = fixed || (e.items || []).includes(i.id);
+    return `<button class="chip-tog ${on ? 'on' : ''}" data-do="toggle-item" data-id="${i.id}" ${fixed ? 'disabled title="Se lleva siempre"' : ''}>${picHTML(i.pic)}${esc(i.name)}${fixed ? ' · siempre' : ''}</button>`;
+  }).join('')}</div>`;
+}
+
+function formButtons(e, isNew, what) {
+  return `
+      <div class="btn-row save-bar">
+        <button class="btn primary" data-do="save-act">Guardar</button>
+        <button class="btn" data-do="cancel-act">Cancelar</button>
+      </div>
+      <div class="btn-row">
+        ${stagesOf(occurrence(e, new Date())).map(s => `<button class="btn" data-do="test" data-v="${s.stage}">▶ Probar aviso de ${STAGES[s.stage].test}</button>`).join('')}
+      </div>
+      ${isNew ? '' : `<div class="btn-row"><button class="btn danger" data-do="del-act">Eliminar ${what}</button></div>`}`;
+}
+
+function rutinaForm() {
+  const e = editing;
+  const isNew = !state.activities.some(a => a.id === e.id);
+  return `
+    <div class="form">
+      <h3>${isNew ? 'Nueva rutina' : 'Editar rutina'}</h3>
+      <button class="pic-pick" data-do="pick-act-pic">${picHTML(e.pic)}<span>Cambiar imagen</span></button>
+      <label>Nombre <input type="text" data-f="name" value="${esc(e.name)}" placeholder="Ej: Lavarse los dientes"></label>
+      <label>Qué decirle (opcional)
+        <input type="text" data-f="say" value="${esc(e.say || '')}" placeholder="Ej: lavarte los dientes con el cepillo azul">
+      </label>
+      <p id="rutinaSay" class="summary"></p>
+      <fieldset>
+        <legend>¿A qué hora?</legend>
+        ${e.times.map((t, i) => `
+          <div class="time-row">
+            <input type="time" data-time="${i}" value="${esc(t)}" aria-label="Horario ${i + 1}">
+            ${e.times.length > 1 ? `<button class="btn small danger" data-do="del-time" data-v="${i}" aria-label="Quitar horario">✕</button>` : ''}
+          </div>`).join('')}
+        <div class="btn-row"><button class="btn small" data-do="add-time">+ Otro horario</button></div>
+      </fieldset>
+      <fieldset><legend>¿Qué días?</legend>${daysSeg(e)}</fieldset>
+      <label>Otras formas en que la nombra
+        <input type="text" data-f="aliases" value="${esc(e.aliases || '')}" placeholder="Ej: dientes, cepillo">
+        <small>Separadas por coma. Sirve para que la app entienda cuando pregunta por voz.</small>
+      </label>
+      <fieldset>
+        <legend>Cosas que necesita (opcional)</legend>
+        ${itemChips(e)}
+        <small>Para sumar otras, como toalla o pijama, usá la pestaña “Cosas para llevar”.</small>
+      </fieldset>
+      ${formButtons(e, isNew, 'rutina')}
     </div>`;
 }
 
@@ -926,51 +1066,46 @@ function actForm() {
         </div>
         ${e.repeat === 'once'
           ? `<input type="date" data-f="date" value="${esc(e.date || '')}">`
-          : `<div class="seg days">${DAY_ORDER.map(d => `<button data-do="day" data-v="${d}" class="${(e.days || []).includes(d) ? 'on' : ''}" aria-label="${DAYS[d]}">${DAY_SHORT[d]}</button>`).join('')}</div>`}
+          : daysSeg(e)}
       </fieldset>
       <fieldset>
-        <legend>¿Cómo va?</legend>
+        <legend>¿Cómo va, o es en casa?</legend>
         <div class="seg modes">
           ${Object.entries(MODES).map(([k, m]) => `<button data-do="mode" data-v="${k}" class="${e.mode === k ? 'on' : ''}">${m.emoji} ${m.label}</button>`).join('')}
         </div>
       </fieldset>
-      <div class="two">
+      ${isOuting(e) ? `<div class="two">
         <label>Minutos de viaje <input type="number" min="0" max="240" data-f="travel" value="${esc(e.travel)}"></label>
         <label>Minutos para alistarse <input type="number" min="0" max="240" data-f="prep" value="${esc(e.prep)}"></label>
-      </div>
+      </div>` : `<label>Minutos para alistarse <input type="number" min="0" max="240" data-f="prep" value="${esc(e.prep)}"></label>`}
       <p id="actSummary" class="summary"></p>
       <fieldset>
-        <legend>Cosas para llevar</legend>
-        <div class="chips">
-          ${state.items.map(i => {
-            const on = i.always || (e.items || []).includes(i.id);
-            return `<button class="chip-tog ${on ? 'on' : ''}" data-do="toggle-item" data-id="${i.id}" ${i.always ? 'disabled title="Se lleva siempre"' : ''}>${picHTML(i.pic)}${esc(i.name)}${i.always ? ' · siempre' : ''}</button>`;
-          }).join('')}
-        </div>
-        <small>Las marcadas “siempre” se agregan a todas las actividades. Se cambian en “Cosas para llevar”.</small>
+        <legend>${isOuting(e) ? 'Cosas para llevar' : 'Cosas que necesita en casa'}</legend>
+        ${itemChips(e)}
+        <small>${isOuting(e)
+          ? 'Las marcadas “siempre” se agregan a todas las salidas. Se cambian en “Cosas para llevar”.'
+          : 'En casa no se agregan solas las marcadas “siempre”, como la mochila: solo las que elijas acá.'}</small>
       </fieldset>
-      <div class="btn-row save-bar">
-        <button class="btn primary" data-do="save-act">Guardar</button>
-        <button class="btn" data-do="cancel-act">Cancelar</button>
-      </div>
-      <div class="btn-row">
-        <button class="btn" data-do="test-prep">▶ Probar aviso de alistarse</button>
-        <button class="btn" data-do="test-leave">▶ Probar aviso de salir</button>
-      </div>
-      ${isNew ? '' : '<div class="btn-row"><button class="btn danger" data-do="del-act">Eliminar actividad</button></div>'}
+      ${formButtons(e, isNew, 'actividad')}
     </div>`;
 }
 
 function updateSummary() {
+  if (!editing) return;
+  const say = $('#rutinaSay');
+  if (say) say.textContent = editing.name.trim() || (editing.say || '').trim() ? `🔊 “${conNombre(`es hora de ${accion(editing)}.`)}”` : '🔊 Acá vas a ver cómo se lo dice.';
   const el = $('#actSummary');
-  if (!el || !editing) return;
+  if (!el) return;
   const o = occurrence(editing, new Date());
-  el.innerHTML = `👕 Aviso para alistarse: <b>${hhmm(o.prep)}</b><br>🚪 Aviso para salir: <b>${hhmm(o.leave)}</b><br>📍 Empieza: <b>${hhmm(o.start)}</b>`;
+  const prep = +o.prep < +o.leave ? `👕 Aviso para alistarse: <b>${hhmm(o.prep)}</b><br>` : '';
+  el.innerHTML = isOuting(editing)
+    ? `${prep}🚪 Aviso para salir: <b>${hhmm(o.leave)}</b><br>📍 Empieza: <b>${hhmm(o.start)}</b>`
+    : `${prep}🏠 Aviso para empezar: <b>${hhmm(o.start)}</b>`;
 }
 
 function itemList() {
   return `
-    <p class="hint">Estas son las cosas que puede tener que revisar antes de salir. Las marcadas “Siempre” aparecen en todos los avisos; las demás se eligen en cada actividad.</p>
+    <p class="hint">Estas son las cosas que puede tener que revisar antes de salir. Las marcadas “Siempre” aparecen en todas las salidas; las demás se eligen en cada actividad o rutina.</p>
     <p class="hint">“Qué decirle” es opcional: si escribís una acción, como “ponerte las zapatillas”, el aviso de alistarse dice “Es hora de ponerte las zapatillas”. Si lo dejás vacío, solo la nombra en la lista de cosas para llevar.</p>
     <div class="list">
       ${state.items.map(i => `
@@ -1011,13 +1146,13 @@ function settingsForm() {
       ${Object.entries(MODES).map(([k, m]) => `
         <fieldset><legend>${m.emoji} ${m.label}</legend>
           <div class="two">
-            <label>Minutos de viaje <input type="number" min="0" data-def="${k}.travel" value="${s.defaults[k].travel}"></label>
+            ${k === 'casa' ? '' : `<label>Minutos de viaje <input type="number" min="0" data-def="${k}.travel" value="${s.defaults[k].travel}"></label>`}
             <label>Minutos para alistarse <input type="number" min="0" data-def="${k}.prep" value="${s.defaults[k].prep}"></label>
           </div>
         </fieldset>`).join('')}
 
       <h3>Avisos</h3>
-      <label class="switch"><input type="checkbox" data-s="alerts" ${s.alerts ? 'checked' : ''}> Mostrar los avisos de alistarse y salir en este dispositivo</label>
+      <label class="switch"><input type="checkbox" data-s="alerts" ${s.alerts ? 'checked' : ''}> Mostrar los avisos en este dispositivo</label>
       <p class="hint">Dejalo prendido en el celular de él y apagalo en la compu o en el celular de ustedes. Se cambia en cada dispositivo por separado.</p>
       <label class="switch"><input type="checkbox" data-s="wake" ${s.wake ? 'checked' : ''}> Mantener la pantalla encendida mientras la app está abierta</label>
       <p class="hint">Notificaciones: <b>${notif}</b>. En este prototipo los avisos funcionan mientras la app está abierta.</p>
@@ -1043,6 +1178,11 @@ function newActivity() {
   return { id: uid(), name: '', aliases: '', pic: emo('📍'), time: '17:00', repeat: 'weekly', days: [new Date().getDay()], date: dateKey(new Date()), mode: 'auto', travel: d.travel, prep: d.prep, items: [] };
 }
 
+function newRutina(name) {
+  const r = RUTINAS.find(x => x.name === name) || { name: '', pic: '⭐', times: ['09:00'], aliases: '' };
+  return { id: uid(), kind: 'rutina', name: r.name, aliases: r.aliases, say: '', pic: emo(r.pic), time: r.times[0], times: [...r.times], repeat: 'weekly', days: [...DAY_ORDER], items: [] };
+}
+
 function onParentClick(ev) {
   const b = ev.target.closest('[data-do]');
   if (!b || b.disabled) return;
@@ -1050,6 +1190,9 @@ function onParentClick(ev) {
   switch (b.dataset.do) {
     case 'new-act': startEditing(newActivity()); renderParent(); break;
     case 'edit-act': startEditing(structuredClone(state.activities.find(a => a.id === id))); renderParent(); break;
+    case 'new-rutina': startEditing(newRutina(b.dataset.v)); renderParent(); break;
+    case 'add-time': editing.times.push(''); renderParent(); break;
+    case 'del-time': editing.times.splice(Number(b.dataset.v), 1); renderParent(); break;
     case 'cancel-act': editing = null; renderParent(); break;
     case 'repeat': editing.repeat = b.dataset.v; renderParent(); break;
     case 'day': {
@@ -1078,12 +1221,11 @@ function onParentClick(ev) {
       state.activities = state.activities.filter(a => a.id !== editing.id);
       save(); editing = null; renderParent();
       break;
-    case 'test-prep':
-    case 'test-leave': {
-      const o = occurrence(editing, new Date());
+    case 'test': {
+      const o = occurrence(editing, new Date(), (editing.times || [])[0]);
       o.key = 'test|' + editing.id;
       delete testChecks[o.key];
-      openAlert(o, b.dataset.do === 'test-prep' ? 'prep' : 'leave', true);
+      openAlert(o, b.dataset.v, true);
       break;
     }
     case 'new-item':
@@ -1134,6 +1276,8 @@ function onParentInput(ev) {
     const f = t.dataset.f;
     editing[f] = (f === 'travel' || f === 'prep') ? Math.max(0, Number(t.value) || 0) : t.value;
     updateSummary();
+  } else if (t.dataset.time && editing) {
+    editing.times[Number(t.dataset.time)] = t.value;
   } else if (t.dataset.itemName) {
     const it = state.items.find(i => i.id === t.dataset.itemName);
     it.name = t.value; save();
@@ -1169,14 +1313,14 @@ function onParentInput(ev) {
       const data = JSON.parse(txt);
       if (!Array.isArray(data.activities) || !Array.isArray(data.items)) throw new Error('formato');
       if (!confirm('Esto reemplaza toda la agenda de este dispositivo. ¿Seguir?')) return;
-      state = { ...defaultState(), ...data, fired: {}, checks: {} };
+      state = { ...withDefaults(data), fired: {}, checks: {} };
       save(); renderParent(); renderKid(); toast('Agenda cargada');
     }).catch(() => toast('Ese archivo no es una agenda válida'));
   }
 }
 
 /* ---------- Elegir imagen ---------- */
-const EMOJIS = ['🗣️', '🧩', '🏊', '⚽', '🏀', '🎨', '🎵', '🩺', '🦷', '🏥', '🏫', '🧠', '🤸', '🐴', '🚌', '🛒', '🍽️', '🍎', '🛁', '😴', '📚', '💊', '🎒', '📱', '🔑', '💧', '🧥', '☂️', '🧢', '👟', '🕶️', '🍪', '🪪', '💳', '🎧', '👓', '🧴', '😷', '🖍️', '📝', '🩱', '🧦', '🎂', '👵', '👨‍👩‍👦', '🐶', '⛪', '🎮', '📦', '📍'];
+const EMOJIS = ['🗣️', '🧩', '🏊', '⚽', '🏀', '🎨', '🎵', '🩺', '🦷', '🏥', '🏫', '🧠', '🤸', '🐴', '🚌', '🛒', '🍽️', '🍎', '🛁', '😴', '📚', '💊', '🎒', '📱', '🔑', '💧', '🧥', '☂️', '🧢', '👟', '🕶️', '🍪', '🪪', '💳', '🎧', '👓', '🧴', '😷', '🖍️', '📝', '🩱', '🧦', '🪥', '🚿', '🧼', '👕', '🛏️', '🚽', '🍳', '🧹', '🪴', '🎂', '👵', '👨‍👩‍👦', '🐶', '⛪', '🎮', '📦', '📍'];
 let pickerCb = null, pickerTab = 'pict', pickerQuery = '';
 
 function openPicker(cb, query = '') {
@@ -1288,7 +1432,7 @@ function bind() {
     const o = dayList(new Date()).find(x => x.key === b.dataset.key);
     if (!o) return;
     const past = o.start <= new Date();
-    speak(`${o.a.name}, a ${horaHablada(o.start)}.${past ? ' Ya pasó.' : ''}`);
+    speak(`${isRutina(o.a) ? mayus(accion(o.a)) : o.a.name}, a ${horaHablada(o.start)}.${past ? ' Ya pasó.' : ''}`);
   });
   $$('.quick').forEach(b => b.addEventListener('click', () => showAnswer(QUICK[b.dataset.q]())));
   $('#micBtn').addEventListener('click', listen);
@@ -1330,7 +1474,7 @@ function bind() {
     if (b.dataset.alert === 'ok') {
       const stage = currentAlert.stage;
       closeAlert();
-      speak(stage === 'prep' ? '¡Bien! A prepararse.' : '¡Que te vaya muy bien!');
+      speak(STAGES[stage].bye);
     }
   });
 

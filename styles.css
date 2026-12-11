@@ -127,6 +127,7 @@ img.pic.photo { object-fit: cover; border-radius: 16px; }
 
 .alert { background: var(--sun-soft); z-index: 70; justify-content: flex-start; overflow-y: auto; gap: 14px; padding-top: max(24px, env(safe-area-inset-top)); }
 .alert.leave { background: var(--coral-soft); }
+.alert.start, .alert.rutina { background: var(--primary-soft); }
 .alert-stage { display: flex; align-items: center; gap: 12px; font-size: 1.6rem; font-weight: 700; }
 .alert-stage .stage-emoji { font-size: 3rem; }
 .alert-act { display: flex; flex-direction: column; align-items: center; gap: 6px; background: var(--card); border-radius: 28px; padding: 18px 28px; box-shadow: var(--shadow); animation: pop .3s ease-out; }
@@ -220,6 +221,11 @@ img.pic.photo { object-fit: cover; border-radius: 16px; }
 .sync-qr:empty { display: none; }
 h3 { margin: 18px 0 4px; font-size: 1.05rem; }
 h3:first-child { margin-top: 0; }
+h3.section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
+.ideas { margin-bottom: 12px; }
+.ideas .chip-tog { border-style: dashed; }
+.time-row { display: flex; align-items: center; gap: 8px; }
+.time-row input { flex: 1; }
 
 /* ===== Elegir imagen ===== */
 .picker { background: rgba(31,42,51,.55); z-index: 90; }
