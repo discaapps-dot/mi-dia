@@ -1,0 +1,38 @@
+plugins { id 'com.android.application' }
+
+// Sin librerías externas a propósito: menos peso y nada que se desactualice.
+android {
+    namespace 'io.github.discaapps.midia'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.discaapps.midia'
+        minSdk 27
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('BUILD_NUMBER') ?: '1')
+        versionName "1.${versionCode}"
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        release {
+            // La clave vive en los secretos de GitHub, nunca en el repositorio.
+            def ks = System.getenv('KEYSTORE_FILE')
+            if (ks) {
+                storeFile file(ks)
+                storeType 'PKCS12'
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'midia'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('KEYSTORE_FILE')) signingConfig signingConfigs.release
+        }
+    }
+}

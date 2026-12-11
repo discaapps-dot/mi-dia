@@ -94,6 +94,7 @@ let state = loadState();
 function saveLocal() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
   catch { toast('No se pudo guardar en este dispositivo'); }
+  pushSchedule();
 }
 function save() {
   saveLocal();
@@ -162,6 +163,7 @@ function setSyncStatus(s) {
   sync.status = s;
   const el = $('#syncStatus');
   if (el) el.textContent = SYNC_TEXT[s] || '';
+  if (s === 'ok') finishBackground();
 }
 
 function schedulePush() {
@@ -269,7 +271,8 @@ function handleJoinLink() {
   history.replaceState(null, '', location.pathname + location.search);
   const code = cleanCode(m[1]);
   if (!code || code === sync.code) return;
-  joinFamily(code);
+  if (!Native && /Android/i.test(navigator.userAgent)) offerApp(code).then(here => { if (here) joinFamily(code); });
+  else joinFamily(code);
 }
 
 let qrLoading = null;
@@ -450,7 +453,13 @@ function pickVoice() {
     || voices.find(v => /es[-_](US|MX|419)/i.test(v.lang))
     || voices[0];
 }
+function stopSpeaking() {
+  if (Native) Native.stopSpeaking();
+  else if ('speechSynthesis' in window) speechSynthesis.cancel();
+}
 function speak(text, onend) {
+  if (inBackground) return;
+  if (Native) { if (text) Native.speak(text, Number(state.settings.rate) || 1); onend && onend(); return; }
   if (!('speechSynthesis' in window) || !text) { onend && onend(); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
@@ -465,6 +474,7 @@ function speak(text, onend) {
 /* ---------- Sonido de aviso ---------- */
 let audioCtx = null;
 function chime(kind = 'soft') {
+  if (inBackground) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     const notes = kind === 'alert' ? [660, 880, 990] : kind === 'done' ? [523, 659, 784, 1047] : [740];
@@ -694,6 +704,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false;
 
 function listen() {
+  if (Native) return nativeListen();
   if (!SR) {
     showAnswer({ say: 'En este navegador no puedo escucharte. Usá los botones.', pics: [{ pic: emo('👇'), label: '' }] });
     return;
@@ -755,8 +766,7 @@ function checksFor(occ, test) {
 // Frase de acción de una cosa ("ponerte las zapatillas"), sin punto final.
 const itemSay = i => (i.say || '').trim().replace(/[.!¡]+$/, '');
 
-function alertSpeech(occ, stage) {
-  const now = new Date();
+function alertSpeech(occ, stage, now = new Date()) {
   const a = occ.a;
   const its = itemsFor(a);
   const fijate = arr => arr.length ? ` Fijate si tenés: ${listJoin(arr.map(i => i.name.toLowerCase()))}.` : '';
@@ -828,7 +838,8 @@ function renderAlert() {
 
 function closeAlert() {
   clearInterval(alertRepeat);
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (currentAlert?.native) Native.ack();
+  stopSpeaking();
   $('#alert').hidden = true;
   currentAlert = null;
   renderKid();
@@ -847,7 +858,7 @@ async function notifyIfHidden(occ, stage) {
 }
 
 function checkSchedule() {
-  if (!state.settings.alerts) return;
+  if (Native || !state.settings.alerts) return; // en la app instalada avisa Android
   const now = new Date();
   let changed = false;
   for (const o of dayList(now)) {
@@ -1177,12 +1188,12 @@ function settingsForm() {
     <div class="form">
       <label>Nombre de él <input type="text" data-s="name" value="${esc(s.name)}" placeholder="Para saludarlo y avisarle"></label>
       <h3>Voz</h3>
-      <label>Voz
+      ${Native ? '<p class="hint">Se usa la voz en español del celular. Se cambia en los ajustes de Android, en “Texto a voz”.</p>' : `<label>Voz
         <select data-s="voiceURI">
           <option value="">Automática</option>
           ${voices.map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === s.voiceURI ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}
         </select>
-      </label>
+      </label>`}
       <label>Velocidad: <span id="rateVal">${Number(s.rate).toFixed(2)}</span>
         <input type="range" min="0.6" max="1.3" step="0.05" data-s="rate" value="${esc(s.rate)}">
       </label>
@@ -1201,9 +1212,9 @@ function settingsForm() {
       <h3>Avisos</h3>
       <label class="switch"><input type="checkbox" data-s="alerts" ${s.alerts ? 'checked' : ''}> Mostrar los avisos en este dispositivo</label>
       <p class="hint">Dejalo prendido en el celular de él y apagalo en la compu o en el celular de ustedes. Se cambia en cada dispositivo por separado.</p>
-      <label class="switch"><input type="checkbox" data-s="wake" ${s.wake ? 'checked' : ''}> Mantener la pantalla encendida mientras la app está abierta</label>
-      <p class="hint">Notificaciones: <b>${notif}</b>. En este prototipo los avisos funcionan mientras la app está abierta.</p>
-      <div class="btn-row"><button class="btn" data-do="ask-notif">Activar notificaciones</button></div>
+      ${Native ? nativeSection() : `<label class="switch"><input type="checkbox" data-s="wake" ${s.wake ? 'checked' : ''}> Mantener la pantalla encendida mientras la app está abierta</label>
+      <p class="hint">Notificaciones: <b>${notif}</b>. En el navegador los avisos funcionan mientras la app está abierta.</p>
+      <div class="btn-row"><button class="btn" data-do="ask-notif">Activar notificaciones</button></div>`}
 
       <h3>PIN de padres</h3>
       <label>PIN (4 números) <input type="text" inputmode="numeric" maxlength="4" data-s="pin" value="${esc(s.pin)}"></label>
@@ -1307,6 +1318,11 @@ function onParentClick(ev) {
       if (!('Notification' in window)) return toast('Este navegador no tiene notificaciones');
       Notification.requestPermission().then(() => renderParent());
       break;
+    case 'perm': Native.askPermission(b.dataset.v); break;
+    case 'native-test':
+      Native.testAlert(conNombre('esto es una prueba. Si me escuchás, los avisos funcionan.'));
+      toast('Suena en 1 minuto. Ya podés bloquear el celular.');
+      break;
     case 'sync-create': createFamily(); break;
     case 'sync-join': joinFamily($('#joinCode')?.value); break;
     case 'sync-leave': leaveFamily(); break;
@@ -1315,6 +1331,7 @@ function onParentClick(ev) {
       break;
     case 'export': {
       const data = { ...state, fired: {}, checks: {} };
+      if (Native) { Native.saveFile(`mi-dia-agenda-${dateKey(new Date())}.json`, JSON.stringify(data, null, 2)); break; }
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -1568,13 +1585,18 @@ function bind() {
 
 function init() {
   pruneOld(); saveLocal();
-  resumeSync().then(handleJoinLink);
+  resumeSync().then(() => { if (!sync.code) finishBackground(); handleJoinLink(); });
   window.addEventListener('hashchange', handleJoinLink);
   loadVoices();
   if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { loadVoices(); if (!$('#parent').hidden && pTab === 'settings') renderParent(); };
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
   bind();
   renderKid();
+  if (Native) {
+    $('#start').hidden = true; // la app no necesita el toque inicial para poder hablar
+    const pending = Native.pendingAlert();
+    if (pending) { const p = JSON.parse(pending); openNativeAlert(p.key, p.stage); }
+  }
   setInterval(checkSchedule, 15000);
   setInterval(() => { if ($('#parent').hidden) renderKid(); }, 30000);
 }
