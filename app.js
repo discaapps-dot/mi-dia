@@ -339,10 +339,15 @@ function pruneOld() {
 }
 
 /* ---------- Agenda ---------- */
-function occursOn(a, day) {
+// "skip" guarda las fechas en que una actividad se canceló solo por ese día.
+const isSkipped = (a, day) => (a.skip || []).includes(dateKey(day));
+function isPlanned(a, day) {
   if (a.repeat === 'once') return a.date === dateKey(day);
   return (a.days || []).includes(day.getDay());
 }
+const occursOn = (a, day) => isPlanned(a, day) && !isSkipped(a, day);
+const cancelledOn = day => state.activities.filter(a => !isRutina(a) && isPlanned(a, day) && isSkipped(a, day))
+  .map(a => occurrence(a, day)).sort((x, y) => x.start - y.start);
 
 function occurrence(a, day, time = a.time) {
   const [h, m] = (time || '00:00').split(':').map(Number);
@@ -415,7 +420,8 @@ function diaRelativo(d, now = new Date()) {
   if (diff === 0) return 'hoy';
   if (diff === 1) return 'mañana';
   if (diff === 2) return 'pasado mañana';
-  return `el ${DAYS[d.getDay()]}`;
+  // A una semana o más, "el sábado" se confunde con el más cercano: se agrega el número
+  return `el ${DAYS[d.getDay()]}${diff >= 7 ? ` ${d.getDate()}` : ''}`;
 }
 
 function fechaLarga(d) { return `${DAYS[d.getDay()]} ${d.getDate()} de ${MONTHS[d.getMonth()]}`; }
@@ -527,10 +533,11 @@ function renderKid() {
   }
 
   const strip = $('#todayStrip');
-  const today = dayList(now);
+  const off = cancelledOn(now).map(o => ({ ...o, off: true }));
+  const today = [...dayList(now), ...off].sort((x, y) => x.start - y.start);
   strip.innerHTML = today.length
     ? today.map(o => `
-        <button class="strip-item ${o.start <= now ? 'past' : ''} ${next && o.key === next.key ? 'is-next' : ''}" data-key="${esc(o.key)}">
+        <button class="strip-item ${o.off ? 'off' : o.start <= now ? 'past' : ''} ${next && o.key === next.key ? 'is-next' : ''}" data-key="${esc(o.key)}">
           ${picHTML(o.a.pic)}<small>${hhmm(o.start)}</small>
         </button>`).join('')
     : `<span class="strip-empty" aria-label="Hoy no hay actividades">😴</span>`;
@@ -567,6 +574,16 @@ function findActivity(t) {
 }
 
 function answerDay(day, now = new Date()) {
+  const res = answerDayList(day, now);
+  const off = cancelledOn(day);
+  if (off.length) {
+    res.say += ` ${mayus(diaRelativo(day, now))} no hay ${listJoin(off.map(o => o.a.name))}: se canceló.`;
+    res.pics = [...res.pics, ...off.map(o => ({ pic: o.a.pic, label: 'No hay', off: true }))];
+  }
+  return res;
+}
+
+function answerDayList(day, now) {
   const list = dayList(day);
   const rel = diaRelativo(day, now);
   const isToday = rel === 'hoy';
@@ -617,8 +634,11 @@ function answer(raw) {
     if (!o) return { say: `No encontré cuándo es ${act.name}.`, pics: [{ pic: act.pic, label: '' }] };
     if (/llev|necesit|mochila/.test(t)) return answerItems(o);
     const cuando = `${diaRelativo(o.start, now)} a ${horaHablada(o.start)}`;
+    // Si se canceló antes de la próxima vez, decirlo primero
+    const off = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(now, i)).find(d => d < o.start && cancelledOn(d).some(x => x.a.id === act.id && x.start > now));
+    const aviso = off ? `${mayus(diaRelativo(off, now))} no hay ${act.name}, se canceló. ` : '';
     return {
-      say: isRutina(act) ? `Tenés que ${accion(act)} ${cuando}.` : `${act.name} es ${cuando}. ${MODES[act.mode]?.phrase || ''}.`,
+      say: aviso ? `${aviso}La próxima es ${cuando}. ${MODES[act.mode]?.phrase || ''}.` : isRutina(act) ? `Tenés que ${accion(act)} ${cuando}.` : `${act.name} es ${cuando}. ${MODES[act.mode]?.phrase || ''}.`,
       pics: [{ pic: act.pic, label: hhmm(o.start) }, ...modePic(act)],
     };
   }
@@ -655,7 +675,7 @@ function showAnswer(res, heard = '') {
   box.hidden = false;
   box.innerHTML = `
     ${heard ? `<div class="answer-heard">“${esc(heard)}”</div>` : ''}
-    <div class="answer-pics">${res.pics.map(p => `<div class="chip">${p.html || picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>
+    <div class="answer-pics">${res.pics.map(p => `<div class="chip ${p.off ? 'off' : ''}">${p.html || picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>
     <div class="answer-text">${esc(res.say)}</div>`;
   speak(res.say);
   clearTimeout(answerTimer);
@@ -921,6 +941,7 @@ function leaveEditing() {
 }
 
 function openParent() {
+  cancelOpen = false;
   $('#parent').hidden = false;
   editing = null;
   renderParent();
@@ -964,6 +985,31 @@ function rutinaText(a) {
   return `${when} · ${(a.times || [a.time]).join(', ')}`;
 }
 
+let cancelOpen = false;
+function cancelSection() {
+  const now = new Date();
+  const rows = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(now, i)).flatMap(day =>
+    state.activities.filter(a => !isRutina(a) && isPlanned(a, day)).map(a => occurrence(a, day))
+      .filter(o => o.start > now).sort((x, y) => x.start - y.start)
+      .map(o => {
+        const off = isSkipped(o.a, day);
+        return `
+        <div class="row ${off ? 'off' : ''}">
+          ${picHTML(o.a.pic)}
+          <div class="grow"><div class="title">${esc(o.a.name)}</div>
+            <div class="sub">${esc(`${mayus(diaRelativo(day, now))} ${day.getDate()}/${day.getMonth() + 1} · ${hhmm(o.start)}`)}${off ? ' · <b>Cancelada</b>' : ''}</div></div>
+          <button class="btn small ${off ? '' : 'danger'}" data-do="skip" data-id="${o.a.id}" data-v="${dateKey(day)}">${off ? 'Restaurar' : 'Cancelar'}</button>
+        </div>`;
+      }));
+  if (!rows.length) return '';
+  return `
+    <details class="cancel" ${cancelOpen ? 'open' : ''}>
+      <summary>❌ ¿Se canceló algo estos días?</summary>
+      <p class="hint">Cancela la actividad solo ese día: no le avisa y, si pregunta, le dice que se canceló. Las demás semanas siguen igual.</p>
+      <div class="list">${rows.join('')}</div>
+    </details>`;
+}
+
 function actList() {
   const sorted = [...state.activities].sort((x, y) => (x.time || '').localeCompare(y.time || ''));
   const rows = (list, text, empty) => `
@@ -977,6 +1023,7 @@ function actList() {
     </div>`;
   const ideas = RUTINAS.filter(r => !state.activities.some(a => norm(a.name) === norm(r.name)));
   return `
+    ${cancelSection()}
     <h3>Actividades</h3>
     ${rows(sorted.filter(a => !isRutina(a)), scheduleText, 'Todavía no hay actividades.')}
     <div class="btn-row"><button class="btn primary" data-do="new-act">+ Nueva actividad</button></div>
@@ -1188,6 +1235,15 @@ function onParentClick(ev) {
   if (!b || b.disabled) return;
   const id = b.dataset.id;
   switch (b.dataset.do) {
+    case 'skip': {
+      const a = state.activities.find(x => x.id === id), day = b.dataset.v;
+      const keep = (a.skip || []).filter(d => d !== day && d >= dateKey(new Date()));
+      a.skip = (a.skip || []).includes(day) ? keep : [...keep, day];
+      cancelOpen = true;
+      save(); renderParent();
+      toast(a.skip.includes(day) ? 'Cancelada solo ese día' : 'Restaurada');
+      break;
+    }
     case 'new-act': startEditing(newActivity()); renderParent(); break;
     case 'edit-act': startEditing(structuredClone(state.activities.find(a => a.id === id))); renderParent(); break;
     case 'new-rutina': startEditing(newRutina(b.dataset.v)); renderParent(); break;
@@ -1429,6 +1485,8 @@ function bind() {
   $('#todayStrip').addEventListener('click', e => {
     const b = e.target.closest('[data-key]');
     if (!b) return;
+    const off = cancelledOn(new Date()).find(x => x.key === b.dataset.key);
+    if (off) return speak(`Hoy no hay ${off.a.name}. Se canceló.`);
     const o = dayList(new Date()).find(x => x.key === b.dataset.key);
     if (!o) return;
     const past = o.start <= new Date();

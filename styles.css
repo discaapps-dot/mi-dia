@@ -249,3 +249,14 @@ h3.section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--li
   .mic { width: 80px; height: 80px; }
   .two { grid-template-columns: 1fr; }
 }
+
+/* ===== Canceladas solo por un día ===== */
+.strip-item.off, .chip.off { position: relative; }
+.strip-item.off .pic, .chip.off .pic { opacity: .35; }
+.strip-item.off small { text-decoration: line-through; color: var(--muted); }
+.strip-item.off::after, .chip.off::after { content: '❌'; position: absolute; top: 22px; left: 50%; transform: translateX(-50%); font-size: 1.7rem; }
+.cancel { border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-bottom: 18px; }
+.cancel summary { font-weight: 700; cursor: pointer; }
+.cancel .list { margin-bottom: 0; }
+.row.off .pic, .row.off .title { opacity: .5; }
+.row.off .title { text-decoration: line-through; }
