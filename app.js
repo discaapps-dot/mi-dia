@@ -54,6 +54,7 @@ function defaultState() {
       wake: true,
       alerts: true, // este dispositivo muestra los avisos de alistarse/salir
       resumen: '11:00', // a esta hora le cuenta lo que le queda del día ('' = no)
+      noche: '20:00',   // a esta hora le cuenta lo que tiene mañana ('' = no)
       every: 5, veces: 6, // si no toca 👍, repetir cada "every" minutos hasta "veces" veces
       defaults: { pie: { travel: 10, prep: 20 }, auto: { travel: 20, prep: 15 }, casa: { travel: 0, prep: 10 } },
     },
@@ -370,21 +371,33 @@ function dayList(day) {
 }
 
 // El resumen del día se avisa como una ocurrencia más, que no aparece en la agenda.
-const RESUMEN = { id: 'resumen', kind: 'resumen', name: 'Tu día', aliases: '', pic: emo('📋'), items: [] };
-function resumenOf(day) {
-  const t = state.settings.resumen;
+// A la noche, igual, le cuenta lo que tiene mañana.
+const RESUMEN = { id: 'resumen', kind: 'resumen', stage: 'resumen', name: 'Tu día', aliases: '', pic: emo('📋'), items: [] };
+const MANANA = { id: 'manana', kind: 'resumen', stage: 'manana', name: 'Mañana', aliases: '', pic: emo('🌙'), items: [] };
+const atTime = (day, t) => {
   if (!/^\d\d:\d\d$/.test(t || '')) return null;
   const [h, m] = t.split(':').map(Number);
-  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
-  if (!dayList(day).some(o => o.start > start)) return null; // no queda nada para contarle
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+};
+function resumenOf(day) {
+  const start = atTime(day, state.settings.resumen);
+  if (!start || !dayList(day).some(o => o.start > start)) return null; // no queda nada para contarle
   return { a: RESUMEN, key: `resumen|${dateKey(day)}`, start, prep: start, leave: start };
 }
-const alertList = day => [...dayList(day), resumenOf(day)].filter(Boolean);
+function mananaOf(day) {
+  const start = atTime(day, state.settings.noche);
+  const tomorrow = addDays(day, 1);
+  if (!start || (!dayList(tomorrow).length && !cancelledOn(tomorrow).length)) return null;
+  return { a: MANANA, key: `manana|${dateKey(day)}`, start, prep: start, leave: start };
+}
+const alertList = day => [...dayList(day), resumenOf(day), mananaOf(day)].filter(Boolean);
+// Lo que se le cuenta en el resumen: lo que queda de hoy, o lo de mañana.
+const resumenAnswer = (stage, now = new Date()) => answerDay(stage === 'manana' ? addDays(now, 1) : now, now);
 
 // Avisos de cada ocurrencia, en orden, y hasta cuándo tiene sentido mostrarlos.
 function stagesOf(o) {
   const after = n => new Date(+o.start + n * MIN);
-  if (o.a.kind === 'resumen') return [{ stage: 'resumen', from: o.start, to: after(60) }];
+  if (o.a.kind === 'resumen') return [{ stage: o.a.stage, from: o.start, to: after(60) }];
   if (isRutina(o.a)) return [{ stage: 'rutina', from: o.start, to: after(30) }];
   if (!isOuting(o.a)) return [{ stage: 'prep', from: o.prep, to: o.start }, { stage: 'start', from: o.start, to: after(15) }];
   return [{ stage: 'prep', from: o.prep, to: o.leave }, { stage: 'leave', from: o.leave, to: o.start }];
@@ -709,6 +722,7 @@ function showAnswer(res, heard = '') {
 
 const QUICK = {
   hoy: () => answerDay(new Date()),
+  manana: () => answerDay(addDays(new Date(), 1)),
   sigue: () => describeNext(),
   llevo: () => answerItems(nextOccurrence(new Date(), a => !isRutina(a))),
   hora: () => answer('que hora es'),
@@ -768,6 +782,7 @@ const STAGES = {
   start: { emoji: '🏠', title: '¡A empezar!', ok: 'Listo', bye: '¡Que lo disfrutes!', test: 'empezar' },
   rutina: { emoji: '⏰', title: '¡Es la hora!', ok: 'Listo', bye: '¡Muy bien!', test: 'la rutina' },
   resumen: { emoji: '📋', title: 'Tu día', ok: 'Listo', bye: '¡Que tengas un lindo día!', test: 'el resumen' },
+  manana: { emoji: '🌙', title: 'Mañana', ok: 'Listo', bye: '¡Que descanses!', test: 'lo de mañana' },
 };
 let currentAlert = null;     // { occ, stage, test }
 let alertRepeat = null;
@@ -787,7 +802,8 @@ function alertSpeech(occ, stage, now = new Date()) {
   const its = itemsFor(a);
   const fijate = arr => arr.length ? ` Fijate si tenés: ${listJoin(arr.map(i => i.name.toLowerCase()))}.` : '';
   const mode = MODES[a.mode]?.phrase || '';
-  if (stage === 'resumen') return conNombre(`te cuento lo que tenés hoy. ${answerDay(now, now).say}`);
+  if (stage === 'resumen') return conNombre(`te cuento lo que tenés hoy. ${resumenAnswer(stage, now).say}`);
+  if (stage === 'manana') return conNombre(`te cuento lo que tenés mañana. ${resumenAnswer(stage, now).say}`);
   if (stage === 'rutina') return conNombre(`es hora de ${accion(a)}.${fijate(its)}`);
   if (stage === 'start') return conNombre(`¡es hora de empezar! Ahora toca ${a.name}, en casa.${fijate(its)}`);
   if (stage === 'prep') {
@@ -836,7 +852,7 @@ function renderAlert() {
       <span class="stage-emoji" aria-hidden="true">${STAGES[stage].emoji}</span>
       <span>${STAGES[stage].title}</span>
     </div>
-    ${stage === 'resumen' ? `<div class="answer-pics day-pics">${answerDay(new Date()).pics.map(p => `<div class="chip ${p.off ? 'off' : ''}">${picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>` : `
+    ${occ.a.kind === 'resumen' ? `<div class="answer-pics day-pics">${resumenAnswer(stage).pics.map(p => `<div class="chip ${p.off ? 'off' : ''}">${picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>` : `
     <div class="alert-act">
       ${picHTML(occ.a.pic)}
       <span class="act-name">${esc(occ.a.name)}</span>
@@ -1234,7 +1250,10 @@ function settingsForm() {
       <label>Contarle todo lo que tiene en el día, a las
         <input type="time" data-s="resumen" value="${esc(s.resumen || '')}">
       </label>
-      <p class="hint">Le dice y le muestra lo que le queda del día. Borrá la hora para que no lo haga.</p>
+      <label>Contarle lo que tiene mañana, a las
+        <input type="time" data-s="noche" value="${esc(s.noche || '')}">
+      </label>
+      <p class="hint">Le dice y le muestra lo que tiene. Borrá la hora para que no lo haga.</p>
       <label>Si no toca 👍, repetir el aviso cada (minutos)
         <input type="number" inputmode="numeric" min="1" max="60" data-s="every" value="${repeatEvery()}">
       </label>
