@@ -72,7 +72,7 @@ public class AlertService extends Service {
             queue.addAll(0, due);
             boolean same = false;
             for (JSONObject n : due) same |= n.optString("key").equals(old.optString("key"));
-            if (!same) queue.addLast(old);
+            if (!same && timesOf(old) > 0) queue.addLast(old);
             next();
         }
         return START_NOT_STICKY;
@@ -115,8 +115,11 @@ public class AlertService extends Service {
 
     private long repeatEvery() { return Store.every(this) * 60_000L; }
 
+    /** Algunos avisos traen su propio límite de repeticiones (lo de mañana va una sola vez). */
+    private int timesOf(JSONObject a) { return a.optInt("times", Store.times(this)); }
+
     private void ring(int times) {
-        if (times > Store.times(this)) { giveUp(); return; }
+        if (times > timesOf(current)) { giveUp(); return; }
         chime();
         JSONObject a = current;
         handler.postDelayed(() -> Voice.say(this, a.optString("text"), Store.rate(this), true), 1200);

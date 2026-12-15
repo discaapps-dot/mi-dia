@@ -84,7 +84,10 @@ img.pic.photo { object-fit: cover; border-radius: 16px; }
 .strip-item .pic { --s: 56px; }
 .strip-item small { font-size: .95rem; font-weight: 700; }
 .strip-item.past { opacity: .45; }
-.strip-item.past::after { content: '✓'; position: absolute; top: 4px; right: 8px; font-weight: 700; color: var(--primary); }
+.strip-item.done { background: var(--primary-soft); }
+.strip-item.done::after { content: '✅'; position: absolute; top: 2px; right: 4px; font-size: 1.5rem; }
+.answer .btn-ok { align-self: center; }
+.btn-undo { align-self: center; background: var(--card); font-size: 1.8rem; border-radius: 20px; padding: 10px 24px; box-shadow: var(--shadow); }
 .strip-item.is-next { outline: 3px solid var(--sun); }
 .strip-empty { color: var(--muted); padding: 8px; font-size: 1.6rem; }
 

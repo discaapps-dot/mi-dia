@@ -31,6 +31,7 @@ function upcomingAlerts(now = new Date()) {
           until: +s.to,
           title: `${STAGES[s.stage].emoji} ${STAGES[s.stage].title}`,
           name: o.a.name,
+          times: timesFor(s.stage),
           // Se calcula como si ya fuera la hora del aviso ("Salimos en 20 minutos")
           text: alertSpeech(o, s.stage, s.from),
         });
@@ -57,16 +58,22 @@ function finishBackground() {
 }
 
 /* ---------- Avisos que dispara Android ---------- */
+let nativeOnce = null;
 function openNativeAlert(key, stage) {
   const now = new Date();
   const occ = key === 'test'
     ? { ...occurrence({ id: 'test', kind: 'rutina', name: 'Aviso de prueba', pic: emo('👋'), items: [] }, now, hhmm(now)), key }
     : [...alertList(now), ...alertList(addDays(now, -1))].find(o => o.key === key);
+  if (!occ && state.done[key]) return Native.ack(); // ya lo había marcado como hecho
   if (!occ || !STAGES[stage]) return;
   $('#start').hidden = true;
   if (currentAlert && !currentAlert.native && !currentAlert.test) alertQueue.length = 0;
   currentAlert = { occ, stage, native: true };
   renderAlert();
+  // Las apps 1.3 y anteriores repiten todos los avisos: si este va una sola vez, se frena
+  // antes de la primera repetición. La pantalla queda con los dibujos hasta que toque 👍.
+  clearTimeout(nativeOnce);
+  if (timesFor(stage) === 0) nativeOnce = setTimeout(() => Native.ack(), repeatEvery() > 1 ? 100000 : 50000);
 }
 
 /* ---------- Escuchar ---------- */

@@ -75,6 +75,7 @@ function defaultState() {
     ],
     fired: {},   // avisos ya mostrados: "actId|fecha|prep"
     checks: {},  // cosas tildadas: "actId|fecha" -> [itemId]
+    done: {},    // lo que él marcó como hecho: "actId|fecha" (o "actId|fecha|hora") -> true
   };
 }
 
@@ -336,7 +337,7 @@ function syncSection() {
 
 function pruneOld() {
   const limit = dateKey(addDays(new Date(), -1));
-  for (const bag of [state.fired, state.checks]) {
+  for (const bag of [state.fired, state.checks, state.done]) {
     for (const k of Object.keys(bag)) {
       const date = k.split('|')[1];
       if (date && date < limit) delete bag[k];
@@ -364,6 +365,8 @@ function occurrence(a, day, time = a.time) {
   return { a, start, leave, prep, key: isRutina(a) ? `${key}|${time}` : key };
 }
 
+const isDone = o => !!state.done[o.key];
+
 function dayList(day) {
   return state.activities.filter(a => occursOn(a, day))
     .flatMap(a => isRutina(a) ? (a.times || [a.time]).map(t => occurrence(a, day, t)) : [occurrence(a, day)])
@@ -381,7 +384,7 @@ const atTime = (day, t) => {
 };
 function resumenOf(day) {
   const start = atTime(day, state.settings.resumen);
-  if (!start || !dayList(day).some(o => o.start > start)) return null; // no queda nada para contarle
+  if (!start || !dayList(day).some(o => o.start > start && !isDone(o))) return null; // no queda nada para contarle
   return { a: RESUMEN, key: `resumen|${dateKey(day)}`, start, prep: start, leave: start };
 }
 function mananaOf(day) {
@@ -390,7 +393,8 @@ function mananaOf(day) {
   if (!start || (!dayList(tomorrow).length && !cancelledOn(tomorrow).length)) return null;
   return { a: MANANA, key: `manana|${dateKey(day)}`, start, prep: start, leave: start };
 }
-const alertList = day => [...dayList(day), resumenOf(day), mananaOf(day)].filter(Boolean);
+// Lo que ya marcó como hecho no se avisa.
+const alertList = day => [...dayList(day).filter(o => !isDone(o)), resumenOf(day), mananaOf(day)].filter(Boolean);
 // Lo que se le cuenta en el resumen: lo que queda de hoy, o lo de mañana.
 const resumenAnswer = (stage, now = new Date()) => answerDay(stage === 'manana' ? addDays(now, 1) : now, now);
 
@@ -405,7 +409,7 @@ function stagesOf(o) {
 
 function nextOccurrence(now = new Date(), filter = () => true) {
   for (let i = 0; i < 15; i++) {
-    const found = dayList(addDays(now, i)).find(o => o.start > now && filter(o.a));
+    const found = dayList(addDays(now, i)).find(o => o.start > now && !isDone(o) && filter(o.a));
     if (found) return found;
   }
   return null;
@@ -575,7 +579,7 @@ function renderKid() {
   const today = [...dayList(now), ...off].sort((x, y) => x.start - y.start);
   strip.innerHTML = today.length
     ? today.map(o => `
-        <button class="strip-item ${o.off ? 'off' : o.start <= now ? 'past' : ''} ${next && o.key === next.key ? 'is-next' : ''}" data-key="${esc(o.key)}">
+        <button class="strip-item ${o.off ? 'off' : isDone(o) ? 'done' : o.start <= now ? 'past' : ''} ${next && o.key === next.key ? 'is-next' : ''}" data-key="${esc(o.key)}">
           ${picHTML(o.a.pic)}<small>${hhmm(o.start)}</small>
         </button>`).join('')
     : `<span class="strip-empty" aria-label="Hoy no hay actividades">😴</span>`;
@@ -591,7 +595,23 @@ function describeNext() {
   return {
     say: `Lo próximo es ${isRutina(o.a) ? accion(o.a) : o.a.name}, ${diaRelativo(o.start, now)} a ${horaHablada(o.start)}. ${/^1 (hora|minuto)$|^un momento$/.test(duracion(o.start - now)) ? 'Falta' : 'Faltan'} ${duracion(o.start - now)}.${mode ? ` ${mode}.` : ''}`,
     pics: [{ pic: o.a.pic, label: hhmm(o.start) }, ...modePic(o.a)],
+    mark: dateKey(o.start) === dateKey(now) ? o.key : null,
   };
+}
+
+// Al tocar algo de hoy: se lo dice y le deja marcar si ya lo hizo.
+function describeToday(o) {
+  const que = isRutina(o.a) ? mayus(accion(o.a)) : o.a.name;
+  return {
+    say: isDone(o) ? `${que}. ¡Ya lo hiciste!` : `${que}, a ${horaHablada(o.start)}. Si ya lo hiciste, tocá el pulgar.`,
+    pics: [{ pic: o.a.pic, label: hhmm(o.start) }],
+    mark: o.key,
+  };
+}
+function setDone(key, done) {
+  if (done) state.done[key] = true; else delete state.done[key];
+  save();
+  renderKid();
 }
 
 /* ---------- Respuestas a preguntas ---------- */
@@ -625,7 +645,7 @@ function answerDayList(day, now) {
   const list = dayList(day);
   const rel = diaRelativo(day, now);
   const isToday = rel === 'hoy';
-  const pending = isToday ? list.filter(o => o.start > now) : list;
+  const pending = isToday ? list.filter(o => o.start > now && !isDone(o)) : list;
   if (!list.length) return { say: `${mayus(rel)} no tenés actividades. ¡Día libre!`, pics: [{ pic: emo('😎'), label: '' }] };
   if (!pending.length) return { say: 'Hoy ya terminaste todas tus actividades. ¡Muy bien!', pics: [{ pic: emo('⭐'), label: '' }] };
 
@@ -714,7 +734,11 @@ function showAnswer(res, heard = '') {
   box.innerHTML = `
     ${heard ? `<div class="answer-heard">“${esc(heard)}”</div>` : ''}
     <div class="answer-pics">${res.pics.map(p => `<div class="chip ${p.off ? 'off' : ''}">${p.html || picHTML(p.pic)}${p.label ? `<small>${esc(p.label)}</small>` : ''}</div>`).join('')}</div>
-    <div class="answer-text">${esc(res.say)}</div>`;
+    <div class="answer-text">${esc(res.say)}</div>
+    ${!res.mark ? '' : state.done[res.mark]
+      ? `<button class="btn-undo" data-undone="${esc(res.mark)}" aria-label="Todavía no lo hice">↩️</button>`
+      : `<button class="btn-ok" data-done="${esc(res.mark)}" aria-label="Ya lo hice">👍</button>`}`;
+  if (res.mark) box.scrollIntoView({ block: 'nearest' });
   speak(res.say);
   clearTimeout(answerTimer);
   answerTimer = setTimeout(() => { box.hidden = true; }, 30000);
@@ -822,6 +846,9 @@ function alertSpeech(occ, stage, now = new Date()) {
 const repeatEvery = () => Math.min(60, Math.max(1, Number(state.settings.every) || 5));
 const repeatTimes = () => Math.min(20, Math.max(0, Number.isFinite(Number(state.settings.veces)) ? Number(state.settings.veces) : 6));
 
+// Lo de mañana se cuenta una sola vez: no hay nada que hacer en el momento, y tiene el botón 🌙.
+const timesFor = stage => stage === 'manana' ? 0 : repeatTimes();
+
 function openAlert(occ, stage, test = false) {
   if (currentAlert && !test) { alertQueue.push({ occ, stage }); return; }
   currentAlert = { occ, stage, test };
@@ -831,7 +858,7 @@ function openAlert(occ, stage, test = false) {
   clearInterval(alertRepeat);
   let times = 0;
   alertRepeat = setInterval(() => {
-    if (++times > repeatTimes()) return clearInterval(alertRepeat);
+    if (++times > timesFor(stage)) return clearInterval(alertRepeat);
     chime('alert');
     setTimeout(() => speak(alertSpeech(occ, stage)), 1200);
   }, repeatEvery() * MIN);
@@ -875,6 +902,7 @@ function renderAlert() {
 
 function closeAlert() {
   clearInterval(alertRepeat);
+  clearTimeout(nativeOnce);
   if (currentAlert?.native) Native.ack();
   stopSpeaking();
   $('#alert').hidden = true;
@@ -969,6 +997,7 @@ function saveEditing() {
   if (i >= 0) state.activities[i] = editing; else state.activities.push(editing);
   // Si cambió la hora, que los avisos de hoy se puedan volver a disparar
   for (const k of Object.keys(state.fired)) if (k.startsWith(editing.id + '|')) delete state.fired[k];
+  for (const k of Object.keys(state.done)) if (k.startsWith(editing.id + '|')) delete state.done[k];
   save();
   editing = null;
   toast('Guardado');
@@ -1253,7 +1282,7 @@ function settingsForm() {
       <label>Contarle lo que tiene mañana, a las
         <input type="time" data-s="noche" value="${esc(s.noche || '')}">
       </label>
-      <p class="hint">Le dice y le muestra lo que tiene. Borrá la hora para que no lo haga.</p>
+      <p class="hint">Se lo cuenta una sola vez, sin repetir. Borrá la hora para que no lo haga.</p>
       <label>Si no toca 👍, repetir el aviso cada (minutos)
         <input type="number" inputmode="numeric" min="1" max="60" data-s="every" value="${repeatEvery()}">
       </label>
@@ -1381,7 +1410,7 @@ function onParentClick(ev) {
       navigator.clipboard?.writeText(joinLink(sync.code)).then(() => toast('Link copiado'), () => toast(joinLink(sync.code)));
       break;
     case 'export': {
-      const data = { ...state, fired: {}, checks: {} };
+      const data = { ...state, fired: {}, checks: {}, done: {} };
       if (Native) { Native.saveFile(`mi-dia-agenda-${dateKey(new Date())}.json`, JSON.stringify(data, null, 2)); break; }
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
@@ -1438,7 +1467,7 @@ function onParentInput(ev) {
       const data = JSON.parse(txt);
       if (!Array.isArray(data.activities) || !Array.isArray(data.items)) throw new Error('formato');
       if (!confirm('Esto reemplaza toda la agenda de este dispositivo. ¿Seguir?')) return;
-      state = { ...withDefaults(data), fired: {}, checks: {} };
+      state = { ...withDefaults(data), fired: {}, checks: {}, done: {} };
       save(); renderParent(); renderKid(); toast('Agenda cargada');
     }).catch(() => toast('Ese archivo no es una agenda válida'));
   }
@@ -1558,8 +1587,16 @@ function bind() {
     if (off) return speak(`Hoy no hay ${off.a.name}. Se canceló.`);
     const o = dayList(new Date()).find(x => x.key === b.dataset.key);
     if (!o) return;
-    const past = o.start <= new Date();
-    speak(`${isRutina(o.a) ? mayus(accion(o.a)) : o.a.name}, a ${horaHablada(o.start)}.${past ? ' Ya pasó.' : ''}`);
+    showAnswer(describeToday(o));
+  });
+  $('#answer').addEventListener('click', e => {
+    const b = e.target.closest('[data-done], [data-undone]');
+    if (!b) return;
+    const done = !!b.dataset.done;
+    setDone(b.dataset.done || b.dataset.undone, done);
+    $('#answer').hidden = true;
+    if (done) chime('done');
+    speak(done ? '¡Muy bien! Ya lo hiciste.' : 'Bueno, todavía falta.');
   });
   $$('.quick').forEach(b => b.addEventListener('click', () => showAnswer(QUICK[b.dataset.q]())));
   $('#micBtn').addEventListener('click', listen);
@@ -1599,7 +1636,10 @@ function bind() {
     if (!b || !currentAlert) return;
     if (b.dataset.alert === 'repeat') speak(alertSpeech(currentAlert.occ, currentAlert.stage));
     if (b.dataset.alert === 'ok') {
-      const stage = currentAlert.stage;
+      const { occ, stage, test } = currentAlert;
+      // En una rutina el 👍 es "ya lo hice"; en los demás avisos es "ya voy"
+      if (stage === 'rutina' && !test && occ.key !== 'test') state.done[occ.key] = true;
+      save();
       closeAlert();
       speak(STAGES[stage].bye);
     }
